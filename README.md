@@ -15,6 +15,7 @@ file in Git, and let a CI pipeline reconcile Artifactory against it.
 | `repositories` | `/artifactory/api/repositories` + project attach + Xray `repos_config` | per project, any repo type/field, sharing across projects, Xray retention and index patterns |
 | `members` | `/access/api/v1/projects/{key}/users\|groups` | roles per user/group, LDAP group import |
 | `cleanup_policies` | `/artifactory/api/cleanup/packages/policies` | project-scoped package cleanup |
+| `platform` | `/access/api/v1/environments` + `/access/api/v1/roles` | global environments and roles; create and update, never deleted |
 
 Requirements: Artifactory self-hosted 7.x with a license that includes
 Projects. Package cleanup policies additionally require Artifactory >= 7.98.7
@@ -74,7 +75,8 @@ artiform --dry-run            # review, then run without --dry-run
 - Reference: [projects](docs/reference/projects.md),
   [repositories](docs/reference/repositories.md) (incl. generators and
   sharing with other projects, Xray retention), [members](docs/reference/members.md),
-  [cleanup policies](docs/reference/cleanup_policies.md)
+  [cleanup policies](docs/reference/cleanup_policies.md),
+  [platform](docs/reference/platform.md) (global environments and roles)
 
 Complete examples: [examples/artiform.yml](examples/artiform.yml)
 (single file) and [examples/multi-team](examples/multi-team) (one file per

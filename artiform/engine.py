@@ -8,7 +8,8 @@ from artiform.config import Config, ProjectConfig
 from artiform.diff import changed_fields, needs_update
 from artiform.exceptions import ArtiformError, ConfigError
 from artiform.processors import SECTION_PROCESSORS
-from artiform.processors.base import Change, apply_change
+from artiform.processors.base import Change, SectionProcessor, apply_change
+from artiform.processors.platform import PLATFORM, EnvironmentsProcessor, RolesProcessor
 from artiform.util import deep_merge
 
 logger = logging.getLogger("artiform")
@@ -89,6 +90,13 @@ class Engine:
                 dependencies.setdefault(key, set()).update(deps)
         projects = order_projects(projects, dependencies)
 
+        if not self._process_platform(result):
+            # A repository moved to an environment that no role covers yet
+            # would take access away from every team.
+            logger.error("Platform changes failed: projects are not processed")
+            self._log_summary(result)
+            return result
+
         # Phase 1: every project entity first, so that cross-project
         # references in the sections (a share to another project, a virtual
         # over another project's repositories) never fail because the other
@@ -140,6 +148,38 @@ class Engine:
             self.client.base_url,
             " (dry-run)" if self.dry_run else "",
         )
+
+    # -- platform: global environments and roles ----------------------------------
+
+    def _process_platform(self, result: RunResult) -> bool:
+        """Environments first, then the roles that use them. Returns False
+        when anything failed, so the projects must not be processed."""
+        platform = self.config.platform
+        if not platform:
+            return True
+        if self.only_projects:
+            logger.warning("Skipping platform (environments and roles) because a project filter is active")
+            return True
+        logger.info("* Processing platform")
+        environments = platform.get("environments", [])
+        steps: list[tuple[SectionProcessor, dict]] = [
+            (EnvironmentsProcessor(self.client), {name: {} for name in environments}),
+            (RolesProcessor(self.client, environments), platform.get("roles", {})),
+        ]
+        ok = True
+        for processor, section_cfg in steps:
+            if not section_cfg:
+                continue
+            try:
+                changes = processor.process(PLATFORM, section_cfg, self.dry_run)
+            except ArtiformError as exc:
+                logger.error("Platform %s failed: %s", processor.section, exc)
+                result.errors.append(f"{PLATFORM}/{processor.section}: {exc}")
+                ok = False
+                continue
+            result.changes.extend(changes)
+            ok = ok and not any(change.error for change in changes)
+        return ok
 
     # -- project entity ---------------------------------------------------------
 

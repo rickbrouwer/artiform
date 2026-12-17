@@ -16,6 +16,7 @@ KNOWN_TOP_LEVEL_KEYS = {
     "defaults",
     "enforce_projects",
     "include_projects",
+    "platform",
     "projects",
 }
 KNOWN_ARTIFACTORY_KEYS = {"url", "token", "verify_ssl", "timeout"}
@@ -27,6 +28,11 @@ PROJECT_SETTINGS_KEYS = {
     "storage_quota_bytes",
 }
 PROJECT_SECTION_KEYS = {"repositories", "members", "cleanup_policies"}
+KNOWN_PLATFORM_KEYS = {"environments", "roles"}
+KNOWN_ROLE_KEYS = {"description", "environments", "actions"}
+ENVIRONMENT_NAME_MAX_LENGTH = 32
+# Starts with a letter; letters, digits and hyphens (what Artifactory accepts).
+ENVIRONMENT_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*$")
 
 # 2-32 chars, lowercase alphanumeric plus hyphens, starting with a letter.
 PROJECT_KEY_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
@@ -57,6 +63,9 @@ class Config:
     artifactory: ArtifactorySettings
     projects: dict[str, ProjectConfig]
     enforce_projects: bool = False
+    # Global environments and roles: {"environments": [...], "roles": {...}},
+    # each key only when configured. None when there is no platform key.
+    platform: dict | None = None
 
 
 def load_config(path: str | Path) -> Config:
@@ -191,6 +200,7 @@ def parse_config(raw: dict) -> Config:
         artifactory=artifactory,
         projects=projects,
         enforce_projects=enforce_projects,
+        platform=_parse_platform(raw["platform"]) if raw.get("platform") is not None else None,
     )
 
 
@@ -222,6 +232,76 @@ def _parse_defaults(section: dict) -> dict:
         if not isinstance(value, dict):
             raise ConfigError(f"defaults.{key} must be a mapping")
     return section
+
+
+def _parse_platform(section: dict) -> dict:
+    if not isinstance(section, dict):
+        raise ConfigError("'platform' must be a mapping")
+    if "enforce" in section:
+        raise ConfigError(
+            "platform does not support 'enforce': environments and roles are never deleted; "
+            "removing an entry from the config only stops managing it"
+        )
+    _require_known_keys(section, KNOWN_PLATFORM_KEYS, "platform")
+    platform: dict = {}
+    if "environments" in section:
+        platform["environments"] = _require_environments(section["environments"], "platform.environments")
+        if "enforce" in platform["environments"]:
+            raise ConfigError("platform.environments does not support 'enforce': environments are never deleted")
+    if "roles" in section:
+        roles = section["roles"]
+        if not isinstance(roles, dict) or not roles:
+            raise ConfigError("platform.roles must be a non-empty mapping of role name to settings")
+        seen: dict[str, str] = {}
+        for name, spec in roles.items():
+            where = f"platform.roles.{name}"
+            if not isinstance(name, str) or not name.strip():
+                raise ConfigError(f"{where}: a role name must be a non-empty string")
+            if name == "enforce":
+                raise ConfigError("platform.roles does not support 'enforce': roles are never deleted")
+            # Artifactory looks roles up ignoring case.
+            if name.casefold() in seen:
+                raise ConfigError(
+                    f"platform.roles lists {seen[name.casefold()]!r} and {name!r}, which are the same role"
+                )
+            seen[name.casefold()] = name
+            if not isinstance(spec, dict):
+                raise ConfigError(f"{where} must be a mapping")
+            _require_known_keys(spec, KNOWN_ROLE_KEYS, where)
+            if "description" in spec and not isinstance(spec["description"], str):
+                raise ConfigError(f"{where}.description must be a string")
+            if "environments" in spec:
+                _require_environments(spec["environments"], f"{where}.environments")
+            if "actions" in spec:
+                _require_string_list(spec["actions"], f"{where}.actions")
+        platform["roles"] = roles
+    return platform
+
+
+def _require_environments(value, where: str) -> list[str]:
+    names = _require_string_list(value, where)
+    seen: dict[str, str] = {}
+    for name in names:
+        if len(name) > ENVIRONMENT_NAME_MAX_LENGTH:
+            raise ConfigError(
+                f"{where}: environment name {name!r} is longer than {ENVIRONMENT_NAME_MAX_LENGTH} characters"
+            )
+        if not ENVIRONMENT_NAME_RE.match(name):
+            raise ConfigError(
+                f"{where}: environment name {name!r} must start with a letter and contain only letters, "
+                "digits and hyphens"
+            )
+        # Artifactory treats environment names as case-insensitive.
+        if name.casefold() in seen:
+            raise ConfigError(f"{where} lists {seen[name.casefold()]!r} and {name!r}, which are the same environment")
+        seen[name.casefold()] = name
+    return names
+
+
+def _require_string_list(value, where: str) -> list[str]:
+    if not isinstance(value, list) or not value or not all(isinstance(item, str) and item for item in value):
+        raise ConfigError(f"{where} must be a non-empty list of strings")
+    return value
 
 
 def _parse_project(key: str, cfg: dict, defaults: dict) -> ProjectConfig:

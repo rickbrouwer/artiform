@@ -1,0 +1,87 @@
+"""Global environments and roles, which Artifactory OSS supports in full, so
+these tests apply for real. Platform never deletes, so the names are fixed
+and the tests pass again on an instance where they already ran."""
+
+import pytest
+
+from artiform.config import Config, parse_config
+from artiform.exceptions import ApiError
+from tests.acceptance.helpers import TOKEN, URL, changes, run
+
+ENVIRONMENT = "ACCEPTANCE"
+ROLE = "Acceptance Cache User"
+PLATFORM = {
+    "environments": [ENVIRONMENT],
+    "roles": {
+        # Predefined: only the environments are managed.
+        "Developer": {"environments": ["DEV", ENVIRONMENT]},
+        ROLE: {
+            "description": "Read and cache through shared remotes",
+            "environments": [ENVIRONMENT],
+            "actions": ["READ_REPOSITORY", "DEPLOY_CACHE_REPOSITORY"],
+        },
+    },
+}
+
+
+def platform_config(platform: dict) -> Config:
+    # No projects: OSS cannot create them.
+    return parse_config({"config_version": 1, "artifactory": {"url": URL, "token": TOKEN}, "platform": platform})
+
+
+def test_platform_converges_and_a_second_run_has_no_changes(client):
+    developer_actions = client.get_role("Developer")["actions"]
+
+    assert not run(client, platform_config(PLATFORM)).failed
+
+    assert ENVIRONMENT in client.list_environments()
+    developer = client.get_role("Developer")
+    # The server returns environments in an order of its own.
+    assert sorted(developer["environments"]) == ["ACCEPTANCE", "DEV"]
+    # PUT replaces the whole role; the unmanaged actions must have survived.
+    assert developer["actions"] == developer_actions
+    assert client.get_role(ROLE) == {
+        "name": ROLE,
+        "type": "CUSTOM_GLOBAL",
+        "description": "Read and cache through shared remotes",
+        "environments": [ENVIRONMENT],
+        "actions": ["READ_REPOSITORY", "DEPLOY_CACHE_REPOSITORY"],
+    }
+
+    second = run(client, platform_config(PLATFORM))
+    assert not second.failed
+    assert second.changes == []
+
+
+def test_environment_in_another_casing_is_recognized_and_sent_as_the_server_has_it(client):
+    run(client, platform_config(PLATFORM))
+    lowercase = {"environments": [ENVIRONMENT.lower()], "roles": {ROLE: {"environments": [ENVIRONMENT.lower()]}}}
+
+    result = run(client, platform_config(lowercase))
+
+    assert not result.failed
+    assert result.changes == []
+    # The quirk behind it: a role only accepts the exact casing.
+    role = client.get_role(ROLE)
+    with pytest.raises(ApiError) as exc:
+        client.update_role(ROLE, {**role, "environments": [ENVIRONMENT.lower()]})
+    assert exc.value.status_code == 400
+
+
+def test_dry_run_reports_invalid_role_changes_without_writing(client):
+    platform = {
+        "roles": {
+            "Viewer": {"environments": ["DEV", "DOES-NOT-EXIST"]},
+            "Acceptance Never Created": {"environments": ["DEV"]},
+            "Project Admin": {"actions": ["READ_REPOSITORY"]},
+        }
+    }
+    viewer = client.get_role("Viewer")
+
+    result = run(client, platform_config(platform), dry_run=True)
+
+    assert result.failed
+    assert changes(result) == set()
+    assert len([change for change in result.changes if change.error]) == 3
+    assert client.get_role("Viewer") == viewer
+    assert client.get_role("Acceptance Never Created") is None

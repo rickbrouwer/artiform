@@ -15,6 +15,22 @@ defaults:
   cleanup_policy:
     duration_in_minutes: 120
 
+# Global environments and roles. The central remotes of the 'shared' project
+# live in an environment of their own, so Deploy/Cache (needed to fetch a new
+# artifact through a remote) can be granted there without extra rights on the
+# teams' DEV or PROD repositories. See docs/reference/platform.md.
+platform:
+  environments: [EXTERNAL]
+  roles:
+    # Predefined role: only its environments are managed.
+    Developer:
+      environments: [DEV, EXTERNAL]
+    # Custom role for members without the Developer role.
+    Remote Cache User:
+      description: "Read and cache through the shared remotes"
+      environments: [EXTERNAL]
+      actions: [READ_REPOSITORY, DEPLOY_CACHE_REPOSITORY]
+
 # One file per team under projects/; each file may only contain 'projects:'.
 include_projects: projects/*.yml
 
@@ -30,6 +46,7 @@ projects:
       shared-docker-remote:
         type: remote
         package_type: docker
+        environments: [EXTERNAL]
         url: https://registry-1.docker.io
         username: $DOCKER_REMOTE_USERNAME   # masked CI variables
         password: $DOCKER_REMOTE_PASSWORD
@@ -38,6 +55,7 @@ projects:
       shared-npm-remote:
         type: remote
         package_type: npm
+        environments: [EXTERNAL]
         url: https://registry.npmjs.org
         share_with:
           all: true
@@ -45,6 +63,7 @@ projects:
       shared-gradle-plugins-remote:
         type: remote
         package_type: maven
+        environments: [EXTERNAL]
         url: https://plugins.gradle.org/m2
         share_with:
           projects: [team-x]

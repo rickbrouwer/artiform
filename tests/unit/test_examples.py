@@ -61,3 +61,15 @@ def test_multi_team_virtual_members_are_defined_and_visible(multi_team_config):
             assert share.get("all") or project_key in (share.get("projects") or []), (
                 f"{repo_key} includes {member}, which is not shared with {project_key!r}"
             )
+
+
+def test_multi_team_roles_cover_the_environment_of_the_shared_remotes(multi_team_config):
+    covered = {
+        environment
+        for role in multi_team_config.platform["roles"].values()
+        if "DEPLOY_CACHE_REPOSITORY" in role.get("actions", [])
+        for environment in role["environments"]
+    }
+    for project_key, repo_key, spec in repositories(multi_team_config):
+        if spec.get("type") == "remote" and spec.get("share_with"):
+            assert set(spec["environments"]) <= covered, f"{project_key}/{repo_key} is in an environment without cache"
