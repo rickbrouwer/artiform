@@ -11,7 +11,7 @@ from artiform.exceptions import ApiError, NotFoundError
 logger = logging.getLogger("artiform")
 
 # POST is deliberately excluded: creates are not guaranteed idempotent.
-RETRIED_METHODS = frozenset({"GET", "PUT", "DELETE"})
+RETRIED_METHODS = frozenset({"GET", "PUT", "PATCH", "DELETE"})
 RETRIED_STATUSES = (429, 500, 502, 503, 504)
 
 
@@ -234,14 +234,18 @@ class ArtifactoryClient:
     # -- groups (Access API v2) ------------------------------------------------
 
     def get_group(self, name: str) -> dict | None:
-        return self._get_or_none(f"/access/api/v2/groups/{name}")
+        return self._get_or_none(f"/access/api/v2/groups/{quote(name, safe='')}")
 
-    def import_ldap_group(self, name: str, ldap_group_setting: str) -> None:
+    def import_ldap_group(self, name: str, ldap_group_setting: str, settings: dict | None = None) -> None:
         self._request(
             "POST",
             "/access/api/v2/groups",
-            json_body={"name": name, "import_from_ldap_group_setting": ldap_group_setting},
+            json_body={"name": name, "import_from_ldap_group_setting": ldap_group_setting, **(settings or {})},
         )
+
+    def update_group(self, name: str, payload: dict) -> None:
+        # PATCH: fields that are not sent keep their value.
+        self._request("PATCH", f"/access/api/v2/groups/{quote(name, safe='')}", json_body=payload)
 
     # -- project membership (Access API) ---------------------------------------
 

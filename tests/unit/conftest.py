@@ -27,6 +27,10 @@ class FakeClient:
         # repo key -> error raised by the per-repo GET only (e.g. 403).
         self.xray_config_errors: dict[str, ApiError] = {}
         self.fail_create_project = False
+        # Group settings the server accepts but does not store (an older
+        # version that does not know the field); "import" for the LDAP import.
+        self.ignored_group_settings: set[str] = set()
+        self.import_ignores_group_settings = False
         # Global environments and roles as on a fresh instance (the roles
         # trimmed to a few, with shortened action lists).
         self.environments: list[str] = ["DEV", "PROD"]
@@ -317,9 +321,20 @@ class FakeClient:
     def get_group(self, name):
         return self.groups.get(name)
 
-    def import_ldap_group(self, name, ldap_group_setting):
-        self._record("import_ldap_group", name, ldap_group_setting)
-        self.groups[name] = {"name": name, "realm": "ldap"}
+    def import_ldap_group(self, name, ldap_group_setting, settings=None):
+        self._record("import_ldap_group", name, ldap_group_setting, *([settings] if settings else []))
+        stored = {} if self.import_ignores_group_settings else self._stored_group_settings(settings or {})
+        self.groups[name] = {"name": name, "realm": "ldap", **stored}
+
+    def _stored_group_settings(self, settings):
+        return {key: value for key, value in settings.items() if key not in self.ignored_group_settings}
+
+    def update_group(self, name, payload):
+        self._record("update_group", name, payload)
+        if name not in self.groups:
+            raise NotFoundError(f"group {name} not found")
+        # PATCH: only the given fields change.
+        self.groups[name].update(self._stored_group_settings(payload))
 
     # -- membership -----------------------------------------------------------------
 

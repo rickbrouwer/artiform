@@ -22,8 +22,8 @@ defaults: {}              # merged into every project / repository / policy
 
 include_projects: null    # glob(s) for per-team files, see below
 
-platform: {}              # global environments and roles,
-                          # see docs/reference/platform.md
+platform: {}              # global environments, roles and group
+                          # rights, see docs/reference/platform.md
 
 projects: {}              # project key -> project config
 ```
@@ -78,7 +78,8 @@ Rules, strict by design:
   name (letters, digits, underscores, not starting with a digit) is left
   alone.
 - Substitution always produces a *string*, so it cannot feed boolean fields:
-  `enforce` and `enforce_projects` only accept literal `true`/`false`.
+  `enforce`, `enforce_projects` and the rights of a group under
+  `platform.groups` only accept literal `true`/`false`.
 
 ## One config file per team
 

@@ -19,7 +19,8 @@ that the projects build on are managed from the same file.
   - [Members](reference/members.md) - users, groups, LDAP import
   - [Cleanup policies](reference/cleanup_policies.md) - "Retention Policies"
     in the Artifactory UI; including generated policies
-  - [Platform](reference/platform.md) - global environments and roles
+  - [Platform](reference/platform.md) - global environments and roles,
+    admin privileges of groups
 
 ## How it works
 

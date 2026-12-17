@@ -7,6 +7,7 @@ from artiform.client import ArtifactoryClient
 from artiform.config import load_config, parse_config
 from artiform.engine import Engine
 from artiform.exceptions import ConfigError
+from tests.unit.conftest import FakeClient
 
 EXAMPLE = {
     "environments": ["EXTERNAL"],
@@ -435,3 +436,230 @@ def test_client_unknown_role_is_none(monkeypatch):
     monkeypatch.setattr(client.session, "request", lambda *args, **kwargs: response)
 
     assert client.get_role("Nope") is None
+
+
+# -- groups -------------------------------------------------------------------------
+
+
+def test_existing_group_gets_admin_privileges_and_a_second_run_has_no_changes(client, caplog):
+    client.groups["platform-admins"] = {"name": "platform-admins", "realm": "ldap", "admin_privileges": False}
+    platform = {"groups": {"platform-admins": {"admin_privileges": True}}}
+    caplog.set_level(logging.INFO)
+    result = Engine(config(platform), client).run()
+
+    assert not result.failed
+    assert client.called("update_group") == [("update_group", "platform-admins", {"admin_privileges": True})]
+    assert client.groups["platform-admins"] == {"name": "platform-admins", "realm": "ldap", "admin_privileges": True}
+    assert "UPDATE platform/groups/platform-admins (admin_privileges: False -> True)" in caplog.text
+
+    client.calls.clear()
+    second = Engine(config(platform), client).run()
+    assert second.changes == []
+    assert not client.called("update_group")
+
+
+def test_admin_privileges_can_be_taken_away(client):
+    client.groups["platform-admins"] = {"name": "platform-admins", "admin_privileges": True}
+    result = Engine(config({"groups": {"platform-admins": {"admin_privileges": False}}}), client, dry_run=True).run()
+
+    assert details(result, "platform-admins") == "admin_privileges: True -> False"
+    assert client.groups["platform-admins"]["admin_privileges"] is True
+
+
+def test_a_setting_the_server_leaves_out_counts_as_off(client):
+    client.groups["team-x-dev"] = {"name": "team-x-dev"}
+    platform = {"groups": {"team-x-dev": {"admin_privileges": False, "description": ""}}}
+    result = Engine(config(platform), client).run()
+
+    assert not result.failed
+    assert not client.called("update_group")
+
+
+def test_only_configured_group_settings_are_sent(client):
+    client.groups["platform-admins"] = {"name": "platform-admins", "description": "keep", "auto_join": False}
+    Engine(config({"groups": {"platform-admins": {"admin_privileges": True}}}), client).run()
+
+    assert client.groups["platform-admins"] == {
+        "name": "platform-admins",
+        "description": "keep",
+        "auto_join": False,
+        "admin_privileges": True,
+    }
+
+
+def test_missing_group_is_imported_from_ldap_with_its_settings(client):
+    platform = {"groups": {"platform-admins": {"import_from_ldap": "corp", "admin_privileges": True}}}
+    result = Engine(config(platform), client).run()
+
+    assert not result.failed
+    assert client.called("import_ldap_group") == [
+        ("import_ldap_group", "platform-admins", "corp", {"admin_privileges": True})
+    ]
+    assert details(result, "platform-admins") == "admin_privileges: True"
+    assert not client.called("update_group")
+
+
+def test_group_imported_by_platform_is_only_assigned_by_the_project(client):
+    platform = {"groups": {"team-x-dev": {"import_from_ldap": "corp", "admin_privileges": True}}}
+    projects = {"team-x": {"members": {"groups": {"team-x-dev": {"import_from_ldap": "corp", "roles": ["Developer"]}}}}}
+    result = Engine(config(platform, projects), client).run()
+
+    assert not result.failed
+    assert len(client.called("import_ldap_group")) == 1
+    assert client.groups["team-x-dev"]["admin_privileges"] is True
+    assert client.memberships[("team-x", "groups")] == {"team-x-dev": ["Developer"]}
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_missing_group_without_ldap_import_fails_and_skips_the_projects(client, dry_run):
+    platform = {"groups": {"ghost": {"admin_privileges": True}}}
+    result = Engine(config(platform), client, dry_run=dry_run).run()
+
+    assert result.failed
+    assert "does not exist" in details(result, "ghost")
+    assert client.projects == {}
+    assert client.groups == {}
+
+
+def test_group_update_sends_only_the_settings_that_differ(client):
+    client.groups["platform-admins"] = {"name": "platform-admins", "admin_privileges": False, "auto_join": False}
+    platform = {"groups": {"platform-admins": {"admin_privileges": True, "auto_join": False, "policy_viewer": False}}}
+    Engine(config(platform), client).run()
+
+    assert client.called("update_group") == [("update_group", "platform-admins", {"admin_privileges": True})]
+
+
+def test_setting_the_server_accepts_but_ignores_fails_the_change(client):
+    # An Artifactory older than the field: it is not stored and not returned.
+    client.groups["sec-team"] = {"name": "sec-team"}
+    client.ignored_group_settings = {"policy_manager"}
+    result = Engine(config({"groups": {"sec-team": {"policy_manager": True}}}), client).run()
+
+    assert result.failed
+    assert "did not apply: policy_manager" in details(result, "sec-team")
+    assert client.projects == {}
+
+
+def test_import_that_drops_the_settings_is_followed_by_an_update(client):
+    client.import_ignores_group_settings = True
+    platform = {"groups": {"platform-admins": {"import_from_ldap": "corp", "admin_privileges": True}}}
+    result = Engine(config(platform), client).run()
+
+    assert not result.failed
+    assert client.called("update_group") == [("update_group", "platform-admins", {"admin_privileges": True})]
+    assert client.groups["platform-admins"]["admin_privileges"] is True
+
+
+def test_project_filter_skips_groups(client):
+    client.groups["platform-admins"] = {"name": "platform-admins"}
+    platform = {"groups": {"platform-admins": {"admin_privileges": True}}}
+    Engine(config(platform), client, only_projects=["team-x"]).run()
+
+    assert not client.called("update_group")
+
+
+@pytest.mark.parametrize(
+    ("groups", "message"),
+    [
+        (["platform-admins"], "platform.groups must be a non-empty mapping"),
+        ({}, "platform.groups must be a non-empty mapping"),
+        ({"enforce": True}, "platform.groups does not support 'enforce'"),
+        ({"Platform-Admins": {"admin_privileges": True}}, "group names must be lowercase"),
+        ({"platform-admins": {}}, "must be a mapping with at least one setting"),
+        ({"platform-admins": True}, "must be a mapping with at least one setting"),
+        ({"platform-admins": {"admin": True}}, "Unknown keys at platform.groups.platform-admins: admin"),
+        ({"platform-admins": {"enforce": True}}, "Unknown keys at platform.groups.platform-admins: enforce"),
+        ({"platform-admins": {"admin_privileges": "true"}}, "admin_privileges must be true or false, got 'true'"),
+        ({"platform-admins": {"auto_join": 1}}, "auto_join must be true or false"),
+        ({"platform-admins": {"auto_join": True, "admin_privileges": True}}, "every new user would become"),
+        ({"platform-admins": {"description": 1}}, "description must be a string"),
+        ({"platform-admins": {"import_from_ldap": ""}}, "import_from_ldap must be the name"),
+    ],
+)
+def test_invalid_platform_groups_rejected(groups, message):
+    with pytest.raises(ConfigError, match=message):
+        config({"groups": groups})
+
+
+def test_admin_privileges_from_an_environment_variable_is_rejected(tmp_path, monkeypatch):
+    # Substitution produces the string "false", which must not read as true.
+    monkeypatch.setenv("IS_ADMIN", "false")
+    path = tmp_path / "artiform.yml"
+    path.write_text(
+        "config_version: 1\nplatform:\n  groups:\n    platform-admins:\n      admin_privileges: $IS_ADMIN\n"
+    )
+
+    with pytest.raises(ConfigError, match="admin_privileges must be true or false"):
+        load_config(path)
+
+
+def test_groups_in_a_team_file_are_rejected(tmp_path):
+    main_file = tmp_path / "artiform.yml"
+    main_file.write_text("config_version: 1\ninclude_projects: projects/*.yml\n")
+    (tmp_path / "projects").mkdir()
+    (tmp_path / "projects/team-x.yml").write_text(
+        "projects:\n  team-x: {}\nplatform:\n  groups:\n    team-x-dev:\n      admin_privileges: true\n"
+    )
+
+    with pytest.raises(ConfigError, match="exactly one non-empty 'projects'"):
+        load_config(main_file)
+
+
+def test_team_file_cannot_set_group_settings_through_members(tmp_path):
+    main_file = tmp_path / "artiform.yml"
+    main_file.write_text("config_version: 1\ninclude_projects: projects/*.yml\n")
+    (tmp_path / "projects").mkdir()
+    (tmp_path / "projects/team-x.yml").write_text(
+        "projects:\n  team-x:\n    members:\n      groups:\n        team-x-dev:\n"
+        "          roles: [Developer]\n          admin_privileges: true\n"
+    )
+    client = FakeClient()
+    client.groups["team-x-dev"] = {"name": "team-x-dev"}
+
+    result = Engine(load_config(main_file), client).run()
+
+    assert result.failed
+    assert "admin_privileges" not in client.groups["team-x-dev"]
+
+
+def test_client_group_endpoints(monkeypatch):
+    client = ArtifactoryClient("https://fake.example.com", token="my-token")
+    calls = []
+
+    def fake_request(method, url, **kwargs):
+        calls.append((method, url, kwargs.get("json")))
+        return Response({})
+
+    monkeypatch.setattr(client.session, "request", fake_request)
+    base = "https://fake.example.com/access/api/v2/groups"
+
+    client.import_ldap_group("platform-admins", "corp")
+    client.import_ldap_group("platform-admins", "corp", {"admin_privileges": True})
+    client.update_group("platform admins", {"admin_privileges": False})
+
+    assert calls == [
+        ("POST", base, {"name": "platform-admins", "import_from_ldap_group_setting": "corp"}),
+        (
+            "POST",
+            base,
+            {"name": "platform-admins", "import_from_ldap_group_setting": "corp", "admin_privileges": True},
+        ),
+        ("PATCH", f"{base}/platform%20admins", {"admin_privileges": False}),
+    ]
+
+
+def test_client_group_name_is_encoded_when_read_like_when_written(monkeypatch):
+    client = ArtifactoryClient("https://fake.example.com", token="my-token")
+    urls = []
+    monkeypatch.setattr(client.session, "request", lambda method, url, **kwargs: urls.append(url) or Response({}))
+
+    client.get_group("admins#old")
+    client.update_group("admins#old", {})
+
+    assert urls == ["https://fake.example.com/access/api/v2/groups/admins%23old"] * 2
+
+
+def test_patch_is_retried_on_a_transient_error():
+    client = ArtifactoryClient("https://fake.example.com", token="my-token")
+
+    assert "PATCH" in client.session.get_adapter("https://fake.example.com").max_retries.allowed_methods

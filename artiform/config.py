@@ -28,7 +28,19 @@ PROJECT_SETTINGS_KEYS = {
     "storage_quota_bytes",
 }
 PROJECT_SECTION_KEYS = {"repositories", "members", "cleanup_policies"}
-KNOWN_PLATFORM_KEYS = {"environments", "roles"}
+KNOWN_PLATFORM_KEYS = {"environments", "roles", "groups"}
+# Each of these grants rights on the whole instance; literal booleans only.
+GROUP_FLAG_KEYS = {
+    "admin_privileges",
+    "auto_join",
+    "reports_manager",
+    "watch_manager",
+    "policy_manager",
+    "policy_viewer",
+    "manage_resources",
+    "manage_webhook",
+}
+KNOWN_GROUP_KEYS = GROUP_FLAG_KEYS | {"description", "import_from_ldap"}
 KNOWN_ROLE_KEYS = {"description", "environments", "actions"}
 ENVIRONMENT_NAME_MAX_LENGTH = 32
 # Starts with a letter; letters, digits and hyphens (what Artifactory accepts).
@@ -63,8 +75,8 @@ class Config:
     artifactory: ArtifactorySettings
     projects: dict[str, ProjectConfig]
     enforce_projects: bool = False
-    # Global environments and roles: {"environments": [...], "roles": {...}},
-    # each key only when configured. None when there is no platform key.
+    # Global environments, roles and group rights: {"environments": [...],
+    # "roles": {...}, "groups": {...}}, each key only when configured. None when there is no platform key.
     platform: dict | None = None
 
 
@@ -239,7 +251,7 @@ def _parse_platform(section: dict) -> dict:
         raise ConfigError("'platform' must be a mapping")
     if "enforce" in section:
         raise ConfigError(
-            "platform does not support 'enforce': environments and roles are never deleted; "
+            "platform does not support 'enforce': environments, roles and groups are never deleted; "
             "removing an entry from the config only stops managing it"
         )
     _require_known_keys(section, KNOWN_PLATFORM_KEYS, "platform")
@@ -275,7 +287,40 @@ def _parse_platform(section: dict) -> dict:
             if "actions" in spec:
                 _require_string_list(spec["actions"], f"{where}.actions")
         platform["roles"] = roles
+    if "groups" in section:
+        platform["groups"] = _parse_platform_groups(section["groups"])
     return platform
+
+
+def _parse_platform_groups(groups) -> dict:
+    if not isinstance(groups, dict) or not groups:
+        raise ConfigError("platform.groups must be a non-empty mapping of group name to settings")
+    for name, spec in groups.items():
+        where = f"platform.groups.{name}"
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError(f"{where}: a group name must be a non-empty string")
+        if name == "enforce":
+            raise ConfigError("platform.groups does not support 'enforce': groups are never deleted")
+        if name != name.lower():
+            raise ConfigError(f"{where}: group names must be lowercase (Artifactory normalizes names to lowercase)")
+        if not isinstance(spec, dict) or not spec:
+            raise ConfigError(f"{where} must be a mapping with at least one setting")
+        _require_known_keys(spec, KNOWN_GROUP_KEYS, where)
+        for key, value in spec.items():
+            # Strict on purpose: env var substitution always produces strings,
+            # and bool("false") is True, which would silently grant the right.
+            if key in GROUP_FLAG_KEYS and not isinstance(value, bool):
+                raise ConfigError(f"{where}.{key} must be true or false, got {value!r}")
+            if key == "auto_join" and value and spec.get("admin_privileges") is True:
+                raise ConfigError(
+                    f"{where} has both 'auto_join' and 'admin_privileges': every new user would become "
+                    "a platform administrator"
+                )
+            if key == "description" and not isinstance(value, str):
+                raise ConfigError(f"{where}.description must be a string")
+            if key == "import_from_ldap" and (not isinstance(value, str) or not value):
+                raise ConfigError(f"{where}.import_from_ldap must be the name of an LDAP group setting")
+    return groups
 
 
 def _require_environments(value, where: str) -> list[str]:
