@@ -30,6 +30,12 @@ platform:
       description: "Read and cache through the shared remotes"
       environments: [EXTERNAL]
       actions: [READ_REPOSITORY, DEPLOY_CACHE_REPOSITORY]
+  # Instance-wide rights of a group. Only possible in this file, so a team
+  # cannot make its own group administrator.
+  groups:
+    platform-admins:
+      import_from_ldap: corporate-ldap-groups
+      admin_privileges: true
 
 # One file per team under projects/; each file may only contain 'projects:'.
 include_projects: projects/*.yml

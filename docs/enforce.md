@@ -24,8 +24,8 @@ Artifactory but are not in the config, deleting their repositories first.
 
 ## Platform
 
-[`platform`](reference/platform.md) never deletes: global environments and
-roles are only created and updated, and removing one from the config only
+[`platform`](reference/platform.md) never deletes: global environments,
+roles and groups are only created and updated, and removing one from the config only
 stops managing it. An `enforce` key under `platform` is rejected.
 
 ## Safety guards

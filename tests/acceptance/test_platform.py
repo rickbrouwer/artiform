@@ -1,6 +1,7 @@
 """Global environments and roles, which Artifactory OSS supports in full, so
 these tests apply for real. Platform never deletes, so the names are fixed
-and the tests pass again on an instance where they already ran."""
+and the tests pass again on an instance where they already ran. Groups are
+not available on OSS; only that failure is tested."""
 
 import pytest
 
@@ -85,3 +86,11 @@ def test_dry_run_reports_invalid_role_changes_without_writing(client):
     assert len([change for change in result.changes if change.error]) == 3
     assert client.get_role("Viewer") == viewer
     assert client.get_role("Acceptance Never Created") is None
+
+
+def test_groups_fail_cleanly_on_oss(client):
+    # The groups API answers 403 on OSS; that must fail the run, not crash it.
+    result = run(client, platform_config({"groups": {"acceptance-admins": {"admin_privileges": True}}}))
+
+    assert result.failed
+    assert any("platform/groups" in error and "403" in error for error in result.errors)

@@ -9,7 +9,7 @@ from artiform.diff import changed_fields, needs_update
 from artiform.exceptions import ArtiformError, ConfigError
 from artiform.processors import SECTION_PROCESSORS
 from artiform.processors.base import Change, SectionProcessor, apply_change
-from artiform.processors.platform import PLATFORM, EnvironmentsProcessor, RolesProcessor
+from artiform.processors.platform import PLATFORM, EnvironmentsProcessor, GroupsProcessor, RolesProcessor
 from artiform.util import deep_merge
 
 logger = logging.getLogger("artiform")
@@ -149,22 +149,23 @@ class Engine:
             " (dry-run)" if self.dry_run else "",
         )
 
-    # -- platform: global environments and roles ----------------------------------
+    # -- platform: global environments, roles and groups ---------------------------
 
     def _process_platform(self, result: RunResult) -> bool:
-        """Environments first, then the roles that use them. Returns False
+        """Environments first, then the roles that use them, then the groups. Returns False
         when anything failed, so the projects must not be processed."""
         platform = self.config.platform
         if not platform:
             return True
         if self.only_projects:
-            logger.warning("Skipping platform (environments and roles) because a project filter is active")
+            logger.warning("Skipping platform (environments, roles and groups) because a project filter is active")
             return True
         logger.info("* Processing platform")
         environments = platform.get("environments", [])
         steps: list[tuple[SectionProcessor, dict]] = [
             (EnvironmentsProcessor(self.client), {name: {} for name in environments}),
             (RolesProcessor(self.client, environments), platform.get("roles", {})),
+            (GroupsProcessor(self.client), platform.get("groups", {})),
         ]
         ok = True
         for processor, section_cfg in steps:

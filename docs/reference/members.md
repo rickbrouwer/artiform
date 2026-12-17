@@ -36,6 +36,9 @@ users as they log in.
 A group without `import_from_ldap` must already exist; otherwise the change
 fails for that member and the run continues.
 
+Rights of a group on the whole instance, such as admin privileges, are set
+in the main config file under [`platform.groups`](platform.md#groups).
+
 ## Known behaviors
 
 - Member names (users and groups) must be **lowercase**, matching how

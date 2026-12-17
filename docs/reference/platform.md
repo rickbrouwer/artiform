@@ -1,7 +1,8 @@
-# Platform: global environments and roles
+# Platform: global environments, roles and groups
 
 The top-level `platform` key manages the **global environments** and
-**global roles** of the instance, the ones every project shares:
+**global roles** of the instance, the ones every project shares, and the
+instance-wide settings of **groups**, such as admin privileges:
 
 ```yaml
 platform:
@@ -13,6 +14,10 @@ platform:
       description: "Read and cache through shared remotes"
       environments: [EXTERNAL]
       actions: [READ_REPOSITORY, DEPLOY_CACHE_REPOSITORY]
+  groups:
+    platform-admins:
+      import_from_ldap: corporate-ldap-groups
+      admin_privileges: true
 ```
 
 `platform` belongs in the main config file; a
@@ -59,10 +64,43 @@ INFO ✏️ UPDATE platform/roles/Developer (environments: +EXTERNAL)
 INFO ➕ CREATE platform/roles/Remote Cache User (environments: +EXTERNAL; actions: +DEPLOY_CACHE_REPOSITORY +READ_REPOSITORY)
 ```
 
+## Groups
+
+Each key under `groups` is the name of a group (lowercase, as Artifactory
+stores it):
+
+| Field | Meaning |
+|---|---|
+| `admin_privileges` | Members of the group are platform administrators |
+| `auto_join` | New users are added to the group automatically |
+| `reports_manager`, `watch_manager`, `policy_manager`, `policy_viewer`, `manage_resources`, `manage_webhook` | The other platform-wide rights of a group (Artifactory >= 7.128.0) |
+| `description` | Free text |
+| `import_from_ldap` | Name of the LDAP group setting to import the group from when it does not exist |
+
+- A group that **exists** is updated. Only the fields you list are compared
+  and changed; `admin_privileges: false` takes the right away.
+- A group that **does not exist** is imported from LDAP when
+  `import_from_ldap` is set, with the listed settings. Without it the
+  change fails.
+- The rights only accept a literal `true` or `false`, not a value from an
+  [environment variable](../configuration.md#environment-variables).
+- `auto_join` together with `admin_privileges` is rejected: every new user
+  would become a platform administrator.
+- After a change ArtiForm reads the group back; a setting that Artifactory
+  accepted but did not apply fails the change.
+
+These rights apply to the whole instance, which is why they are set here
+and not under the [`members`](members.md) of a project: a team file cannot
+contain `platform`, so a team cannot make its own group administrator. A
+group listed here can still be given project roles under `members`; the
+platform is processed first, so `members` finds the group already there.
+With a `--project` filter the platform is skipped, so keep
+`import_from_ldap` on the `members` entry as well.
+
 ## Order and failures
 
-The platform is processed first: environments, then roles, then the
-projects. If any platform change fails, **no project is processed** and
+The platform is processed first: environments, then roles, then groups,
+then the projects. If any platform change fails, **no project is processed** and
 `enforce_projects` does not run; the run still logs its summary and exits
 with code 2. A repository moved to an environment that no role covers yet
 would take access away from every team, so the projects wait until the
@@ -73,6 +111,7 @@ These are reported as failed changes, in a dry-run too:
 - a role that uses an environment that neither exists in Artifactory nor is
   listed in `platform.environments`,
 - a new role without `environments` or without `actions`,
+- a group that does not exist and has no `import_from_ldap`,
 - any change to `Project Admin`, which Artifactory does not allow; that
   role always has every environment and action.
 
@@ -83,7 +122,7 @@ these settings affect every project, not only the filtered ones.
 
 - Nothing under `platform` is ever deleted and there is no `enforce` for
   it. Removing an environment or role from the config only stops managing
-  it.
+  it. The same goes for a group.
 - Artifactory replaces a role as a whole on update, so ArtiForm reads the
   role first and sends it back complete with your fields on top.
 - A role only accepts an environment in its exact casing. ArtiForm sends
@@ -91,4 +130,4 @@ these settings affect every project, not only the filtered ones.
 - The description of a predefined role cannot be changed, and neither can
   the actions of some predefined roles (`Viewer`, for example); Artifactory
   rejects the change, which fails it.
-- Requires Artifactory >= 7.53.1.
+- Environments and roles require Artifactory >= 7.53.1, groups >= 7.49.3.
