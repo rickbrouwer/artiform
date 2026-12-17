@@ -95,6 +95,11 @@ class SectionProcessor(ABC):
     def describe_update(self, current: dict, desired: dict) -> str:
         return "; ".join(changed_fields(current, desired))
 
+    def describe_create(self, desired: dict) -> str:
+        """Details shown with a create, for sections where what is granted
+        must be visible in the plan."""
+        return ""
+
     def process(self, project_key: str, section_cfg: dict, dry_run: bool) -> list[Change]:
         enforce = section_cfg.get("enforce", False)
         # Strict on purpose: env var substitution always produces strings, and
@@ -125,6 +130,7 @@ class SectionProcessor(ABC):
                         "create",
                         dry_run,
                         partial(self.create_entity, project_key, name, want),
+                        details=self.describe_create(want),
                     )
                     continue
                 self.validate_update(project_key, name, want, have)

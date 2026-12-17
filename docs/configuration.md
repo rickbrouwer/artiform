@@ -22,11 +22,14 @@ defaults: {}              # merged into every project / repository / policy
 
 include_projects: null    # glob(s) for per-team files, see below
 
+platform: {}              # global environments and roles,
+                          # see docs/reference/platform.md
+
 projects: {}              # project key -> project config
 ```
 
 Unknown top-level keys are rejected, as are unknown keys in `artifactory`,
-`defaults` and project settings, so typos fail the run instead of being
+`defaults`, `platform` and project settings, so typos fail the run instead of being
 silently ignored.
 
 ## `defaults`
@@ -82,7 +85,7 @@ Rules, strict by design:
 With many teams, keep one main file (platform-owned) and one file per team:
 
 ```
-artiform.yml          # artifactory, defaults, enforce_projects, shared project
+artiform.yml          # artifactory, defaults, enforce_projects, platform, shared project
 projects/
   team-x.yml           # projects: { team-x: ... }
   team-y.yml
@@ -98,7 +101,7 @@ include_projects: projects/*.yml   # glob(s), relative to this file
 
 Team files may contain exactly one `projects:` mapping and nothing else, so
 teams cannot override platform settings (`defaults`, `enforce_projects`,
-`artifactory`). All files are loaded as one configuration, so
+`artifactory`, `platform`). All files are loaded as one configuration, so
 `enforce_projects` always sees the union: a project with a file is never
 deleted. The loading is deliberately strict because of that same enforce:
 a pattern matching no files, an invalid or empty team file, or the same

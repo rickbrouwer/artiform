@@ -81,7 +81,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--project",
         action="append",
         metavar="KEY",
-        help="only process this project (repeatable); disables enforce_projects",
+        help="only process this project (repeatable); disables enforce_projects and skips platform",
     )
     parser.add_argument(
         "-v",

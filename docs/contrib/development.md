@@ -33,7 +33,9 @@ otherwise rejects basic auth. Startup takes a few minutes. Without
 For now this is Artifactory OSS, which needs no license but supports almost
 nothing ArtiForm manages (repository configuration, projects and cleanup
 policies are Pro or Enterprise features), so the tests cover the HTTP layer,
-a dry run and how ArtiForm reports those limits. Testing the project
+a dry run and how ArtiForm reports those limits. The exception is
+[`platform`](../reference/platform.md): OSS supports global environments
+and roles in full, so those tests apply for real. Testing the project
 management itself against a licensed Artifactory is the goal once a license
 is available for CI.
 

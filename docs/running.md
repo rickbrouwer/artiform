@@ -8,7 +8,7 @@ artiform [-c artiform.yml] [--dry-run] [-p PROJECT]... [-v] [--version]
 |---|---|
 | `-c, --config` | Path to the config file (default `artiform.yml`) |
 | `-n, --dry-run` | Show what would change without changing anything |
-| `-p, --project` | Only process this project (repeatable). Disables `enforce_projects` for the run |
+| `-p, --project` | Only process this project (repeatable). Disables `enforce_projects` and skips [`platform`](reference/platform.md) for the run |
 | `-v, --verbose` | Debug logging, including request details |
 | `--version` | Print the ArtiForm version and exit |
 
@@ -27,7 +27,7 @@ by many instances). The token must belong to a platform admin.
 |---|---|
 | `0` | Success, all changes applied (or planned, in dry-run) |
 | `1` | Config or connection error; nothing was changed |
-| `2` | One or more changes failed. The run continues past individual failures and reports a summary at the end |
+| `2` | One or more changes failed. The run continues past individual failures and reports a summary at the end. A failed [`platform`](reference/platform.md) change is the exception: the projects are then not processed at all |
 
 ## Output
 
@@ -38,7 +38,25 @@ version produced the result:
 INFO ArtiForm version: <version>
 ```
 
-The project entities are created or updated first, then each project's
+With a [`platform`](reference/platform.md) key, the global environments and
+roles come first, before any project:
+
+```
+INFO * Processing platform
+INFO ➕ CREATE platform/environments/EXTERNAL
+INFO ✏️ UPDATE platform/roles/Developer (environments: +EXTERNAL)
+```
+
+If one of these changes fails, the remaining platform changes are still
+attempted, but no project is touched: the run logs the summary and exits
+with code 2. With `--project` the platform
+is skipped:
+
+```
+WARNING Skipping platform (environments and roles) because a project filter is active
+```
+
+The project entities are created or updated next, then each project's
 sections are announced with a progress counter, so a long run shows where
 it is. Projects are processed in dependency order, not necessarily config
 order (see

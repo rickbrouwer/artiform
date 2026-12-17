@@ -179,6 +179,36 @@ Use `all: true` for remotes everyone needs (new projects are covered
 automatically, no config change per team) and explicit `projects:` lists for
 niche repos, where "who uses this" is valuable information in Git.
 
+Put the central remotes in an environment of their own. Fetching a new
+artifact through a remote needs a role with Deploy/Cache in the environment
+of that remote (see [Notes](#notes)). In `DEV` or `PROD` that means handing
+out Deploy/Cache on the teams' own repositories of that environment as
+well; in a separate environment the right covers the remotes and nothing
+else. [`platform`](platform.md) creates the environment and adds it to the
+roles:
+
+```yaml
+platform:
+  environments: [EXTERNAL]
+  roles:
+    Developer:
+      environments: [DEV, EXTERNAL]
+    Remote Cache User:          # for members without the Developer role
+      environments: [EXTERNAL]
+      actions: [READ_REPOSITORY, DEPLOY_CACHE_REPOSITORY]
+
+projects:
+  shared:
+    repositories:
+      shared-docker-remote:
+        environments: [EXTERNAL]
+        ...
+```
+
+Every role that has to reach the remotes needs the environment, also the
+ones that only read the cache. The platform is processed before the
+projects, so the roles cover the environment before a remote moves to it.
+
 ### Cluster-facing virtuals over team repositories
 
 The same platform project can own the virtual repositories that serve as
@@ -259,6 +289,10 @@ Notes:
   With `read_only: true`, consumers get 403 on uncached artifacts (access
   log: `DENIED DEPLOY <remote>-cache:<path>`), hence the default `false`.
   Remotes accept no deploys, so this allows no writes to the upstream.
+- `read_only: false` only lifts the cap of the share; it grants nothing by
+  itself. Caching also needs a role with Deploy/Cache
+  (`DEPLOY_CACHE_REPOSITORY`) in the environment of the remote, see the
+  [recommended setup](#recommended-setup-a-platform-owned-project-for-central-repositories).
 - Sharing requires Artifactory >= 7.90.1 (`read_only` >= 7.94) and only
   works for local and remote repositories.
 - A share targets a project that must exist. All project entities are

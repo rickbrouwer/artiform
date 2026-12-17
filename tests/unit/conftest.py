@@ -1,3 +1,6 @@
+import copy
+import re
+
 import pytest
 
 from artiform.exceptions import ApiError, NotFoundError
@@ -24,6 +27,35 @@ class FakeClient:
         # repo key -> error raised by the per-repo GET only (e.g. 403).
         self.xray_config_errors: dict[str, ApiError] = {}
         self.fail_create_project = False
+        # Global environments and roles as on a fresh instance (the roles
+        # trimmed to a few, with shortened action lists).
+        self.environments: list[str] = ["DEV", "PROD"]
+        self.roles: dict[str, dict] = {
+            role["name"]: role
+            for role in (
+                {
+                    "name": "Developer",
+                    "description": "Developer Role",
+                    "type": "PREDEFINED",
+                    "environments": ["DEV"],
+                    "actions": ["READ_REPOSITORY", "ANNOTATE_REPOSITORY", "DEPLOY_CACHE_REPOSITORY", "READ_BUILD"],
+                },
+                {
+                    "name": "Viewer",
+                    "description": "Viewer Role",
+                    "type": "PREDEFINED",
+                    "environments": ["DEV"],
+                    "actions": ["READ_REPOSITORY", "READ_BUILD"],
+                },
+                {
+                    "name": "Project Admin",
+                    "description": "Project Admin Role",
+                    "type": "ADMIN",
+                    "environments": ["DEV", "PROD"],
+                    "actions": ["READ_REPOSITORY", "MANAGE_MEMBERS", "MANAGE_RESOURCES"],
+                },
+            )
+        }
         self.calls: list[tuple] = []
 
     def _record(self, *call):
@@ -36,6 +68,83 @@ class FakeClient:
 
     def version(self) -> str:
         return "7.150.0"
+
+    # -- global environments and roles ----------------------------------------------
+
+    def list_environments(self):
+        self._record("list_environments")
+        return list(self.environments)
+
+    def create_environment(self, name):
+        self._record("create_environment", name)
+        if len(name) > 32 or not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*", name):
+            raise ApiError(400, f"invalid environment name: {name}")
+        # Like the real API: unique ignoring case, stored in the given casing.
+        if name.casefold() in {existing.casefold() for existing in self.environments}:
+            raise ApiError(409, f"environment with the same name already exists: {name}")
+        self.environments.append(name)
+        # The Project Admin role always has every environment.
+        for role in self.roles.values():
+            if role["type"] == "ADMIN":
+                role["environments"].append(name)
+
+    def _find_role(self, name):
+        # Like the real API: role names are looked up ignoring case.
+        return next((role for key, role in self.roles.items() if key.casefold() == name.casefold()), None)
+
+    def _check_role_environments(self, environments):
+        # Like the real API: unlike environment creation, case-sensitive.
+        unknown = [name for name in environments if name not in self.environments]
+        if unknown:
+            raise ApiError(400, f"Cannot set role environments that are not part of the project, got: {unknown}")
+
+    def get_role(self, name):
+        self._record("get_role", name)
+        role = self._find_role(name)
+        if role is None:
+            return None
+        # Like the real API: environments come back in an order of its own,
+        # not the order they were sent in.
+        return {**copy.deepcopy(role), "environments": sorted(role["environments"])}
+
+    def create_role(self, payload):
+        self._record("create_role", payload)
+        if payload.get("type") != "CUSTOM_GLOBAL":
+            raise ApiError(400, f"cannot create role with type `{payload.get('type')}`")
+        if self._find_role(payload["name"]) is not None:
+            raise ApiError(409, f"Role `{payload['name']}` already exists and cannot be added")
+        self._check_role_environments(payload.get("environments", []))
+        # Like the real API: without environments a role gets [DEV].
+        self.roles[payload["name"]] = {
+            **copy.deepcopy(payload),
+            "environments": list(payload.get("environments") or ["DEV"]),
+            "actions": list(dict.fromkeys(payload.get("actions", []))),
+        }
+
+    def update_role(self, name, payload):
+        self._record("update_role", name, payload)
+        current = self._find_role(name)
+        if current is None:
+            raise NotFoundError(f"Could not find role `{name}` configuration")
+        if payload.get("name") != name:
+            raise ApiError(400, "role name mismatch requested role name doesn't match the body role name")
+        if payload.get("type") != current["type"]:
+            raise ApiError(400, "Role type conflict. role type is not editable")
+        environments = list(payload.get("environments") or ["DEV"])
+        actions = list(dict.fromkeys(payload.get("actions", [])))
+        if current["type"] != "CUSTOM_GLOBAL" and payload.get("description") != current.get("description"):
+            raise ApiError(400, "Role description conflict. role description is not editable")
+        if current["type"] == "ADMIN" and set(environments) != set(self.environments):
+            raise ApiError(400, "Project Admin should contain all global and project environments")
+        if current["name"] == "Viewer" and set(actions) != set(current["actions"]):
+            raise ApiError(400, 'Invalid edit operation: "Viewer" roles "Actions" cannot be edited')
+        self._check_role_environments(environments)
+        # Like the real API: PUT replaces the role. Omitted actions become
+        # empty and omitted environments [DEV]; only the description is kept.
+        current["environments"] = environments
+        current["actions"] = actions
+        if "description" in payload:
+            current["description"] = payload["description"]
 
     # -- projects ---------------------------------------------------------------
 

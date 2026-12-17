@@ -3,7 +3,8 @@
 Config-as-code for JFrog Artifactory: describe your Artifactory **projects**,
 their **repositories**, **members** (users and LDAP groups with project
 roles) and **package cleanup policies** in YAML in Git, and let a CI pipeline
-reconcile Artifactory against it.
+reconcile Artifactory against it. The global **environments** and **roles**
+that the projects build on are managed from the same file.
 
 ## Contents
 
@@ -18,6 +19,7 @@ reconcile Artifactory against it.
   - [Members](reference/members.md) - users, groups, LDAP import
   - [Cleanup policies](reference/cleanup_policies.md) - "Retention Policies"
     in the Artifactory UI; including generated policies
+  - [Platform](reference/platform.md) - global environments and roles
 
 ## How it works
 

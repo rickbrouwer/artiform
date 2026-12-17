@@ -1,5 +1,6 @@
 import logging
 from typing import Any
+from urllib.parse import quote
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -131,6 +132,26 @@ class ArtifactoryClient:
 
     def delete_project(self, project_key: str) -> None:
         self._request("DELETE", f"/access/api/v1/projects/{project_key}")
+
+    # -- global environments and roles (Access API) ----------------------------
+
+    def list_environments(self) -> list[str]:
+        """Names of the global environments, in the casing they were created with."""
+        return [environment["name"] for environment in self._get("/access/api/v1/environments")]
+
+    def create_environment(self, name: str) -> None:
+        self._request("POST", "/access/api/v1/environments", json_body={"name": name})
+
+    def get_role(self, name: str) -> dict | None:
+        # Role names contain spaces; the server only accepts %20, not '+'.
+        return self._get_or_none(f"/access/api/v1/roles/{quote(name, safe='')}")
+
+    def create_role(self, payload: dict) -> None:
+        self._request("POST", "/access/api/v1/roles", json_body=payload)
+
+    def update_role(self, name: str, payload: dict) -> None:
+        # PUT replaces the whole role: omitted actions and environments are reset.
+        self._request("PUT", f"/access/api/v1/roles/{quote(name, safe='')}", json_body=payload)
 
     # -- repositories (Artifactory API) ----------------------------------------
 
