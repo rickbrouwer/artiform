@@ -1,8 +1,9 @@
-# Platform: global environments, roles and groups
+# Platform: global environments, roles, groups and settings
 
 The top-level `platform` key manages the **global environments** and
 **global roles** of the instance, the ones every project shares, and the
-instance-wide settings of **groups**, such as admin privileges:
+instance-wide settings of **groups**, such as admin privileges, and a few
+**general settings** of the instance:
 
 ```yaml
 platform:
@@ -18,6 +19,11 @@ platform:
     platform-admins:
       import_from_ldap: corporate-ldap-groups
       admin_privileges: true
+  settings:
+    file_upload_max_size_mb: 100
+    trashcan_config:
+      enabled: true
+      retention_period_days: 14
 ```
 
 `platform` belongs in the main config file; a
@@ -97,10 +103,29 @@ platform is processed first, so `members` finds the group already there.
 With a `--project` filter the platform is skipped, so keep
 `import_from_ldap` on the `members` entry as well.
 
+## Settings
+
+`settings` manages general settings of the instance:
+
+| Setting | In the UI | Value |
+|---|---|---|
+| `file_upload_max_size_mb` | File Upload in UI Max Size (MB) | Whole number, `0` for no limit |
+| `trashcan_config.enabled` | Enable Trash Can | `true` or `false` |
+| `trashcan_config.retention_period_days` | Trash Can retention period (days) | Whole number |
+
+Only the settings you list are compared and changed, each on its own:
+
+```
+INFO ✏️ UPDATE platform/settings/trashcan_config.retention_period_days (14 -> 30)
+```
+
+The values only accept a literal number or boolean, not a value from an
+[environment variable](../configuration.md#environment-variables).
+
 ## Order and failures
 
-The platform is processed first: environments, then roles, then groups,
-then the projects. If any platform change fails, **no project is processed** and
+The platform is processed first: environments, then roles, then groups and
+settings, then the projects. If any platform change fails, **no project is processed** and
 `enforce_projects` does not run; the run still logs its summary and exits
 with code 2. A repository moved to an environment that no role covers yet
 would take access away from every team, so the projects wait until the
@@ -121,8 +146,8 @@ these settings affect every project, not only the filtered ones.
 ## Known behaviors
 
 - Nothing under `platform` is ever deleted and there is no `enforce` for
-  it. Removing an environment or role from the config only stops managing
-  it. The same goes for a group.
+  it. Removing an entry from the config only stops managing it; a setting
+  keeps the value it has.
 - Artifactory replaces a role as a whole on update, so ArtiForm reads the
   role first and sends it back complete with your fields on top.
 - A role only accepts an environment in its exact casing. ArtiForm sends
@@ -130,4 +155,8 @@ these settings affect every project, not only the filtered ones.
 - The description of a predefined role cannot be changed, and neither can
   the actions of some predefined roles (`Viewer`, for example); Artifactory
   rejects the change, which fails it.
+- Settings are read from and written to the Artifactory configuration
+  (`/artifactory/api/system/configuration`), which exists on self-hosted
+  instances only. Artifactory counts every write as a new revision of that
+  configuration, so ArtiForm only sends a setting whose value differs.
 - Environments and roles require Artifactory >= 7.53.1, groups >= 7.49.3.

@@ -20,7 +20,7 @@ that the projects build on are managed from the same file.
   - [Cleanup policies](reference/cleanup_policies.md) - "Retention Policies"
     in the Artifactory UI; including generated policies
   - [Platform](reference/platform.md) - global environments and roles,
-    admin privileges of groups
+    admin privileges of groups, general settings
 
 ## How it works
 
