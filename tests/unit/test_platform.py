@@ -1,6 +1,7 @@
 import logging
 
 import pytest
+import requests
 
 from artiform.cli import EXIT_PROCESSING_ERROR, main
 from artiform.client import ArtifactoryClient
@@ -663,3 +664,162 @@ def test_patch_is_retried_on_a_transient_error():
     client = ArtifactoryClient("https://fake.example.com", token="my-token")
 
     assert "PATCH" in client.session.get_adapter("https://fake.example.com").max_retries.allowed_methods
+
+
+# -- settings -----------------------------------------------------------------------
+
+SETTINGS = {"file_upload_max_size_mb": 250, "trashcan_config": {"enabled": False, "retention_period_days": 30}}
+
+
+def test_settings_are_applied_and_a_second_run_sends_nothing(client, caplog):
+    caplog.set_level(logging.INFO)
+    result = Engine(config({"settings": SETTINGS}), client).run()
+
+    assert not result.failed
+    assert client.called("patch_system_configuration") == [
+        ("patch_system_configuration", {"fileUploadMaxSizeMb": 250}),
+        ("patch_system_configuration", {"trashcanConfig": {"enabled": False}}),
+        ("patch_system_configuration", {"trashcanConfig": {"retentionPeriodDays": 30}}),
+    ]
+    assert client.system_config["fileUploadMaxSizeMb"] == 250
+    assert client.system_config["trashcanConfig"] == {
+        "enabled": False,
+        "allowPermDeletes": False,
+        "retentionPeriodDays": 30,
+    }
+    assert "UPDATE platform/settings/file_upload_max_size_mb (100 -> 250)" in caplog.text
+    assert "UPDATE platform/settings/trashcan_config.enabled (True -> False)" in caplog.text
+
+    # The server counts every patch as a change, so an equal value must not be sent.
+    revision = client.system_config["revision"]
+    second = Engine(config({"settings": SETTINGS}), client).run()
+    assert second.changes == []
+    assert client.system_config["revision"] == revision
+
+
+def test_only_the_setting_that_differs_is_sent(client):
+    settings = {"file_upload_max_size_mb": 100, "trashcan_config": {"enabled": True, "retention_period_days": 7}}
+    Engine(config({"settings": settings}), client).run()
+
+    assert client.called("patch_system_configuration") == [
+        ("patch_system_configuration", {"trashcanConfig": {"retentionPeriodDays": 7}})
+    ]
+    assert client.system_config["offlineMode"] is False
+
+
+def test_settings_dry_run_plans_and_writes_nothing(client):
+    result = Engine(config({"settings": SETTINGS}), client, dry_run=True).run()
+
+    assert not result.failed
+    assert details(result, "trashcan_config.retention_period_days") == "14 -> 30"
+    assert not client.called("patch_system_configuration")
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_setting_unknown_to_the_server_fails_and_skips_the_projects(client, dry_run):
+    # An Artifactory whose configuration does not have the setting.
+    del client.system_config["fileUploadMaxSizeMb"]
+    result = Engine(config({"settings": {"file_upload_max_size_mb": 250}}), client, dry_run=dry_run).run()
+
+    assert result.failed
+    assert "does not have this setting" in details(result, "file_upload_max_size_mb")
+    assert not client.called("patch_system_configuration")
+    assert client.projects == {}
+
+
+@pytest.mark.parametrize("document", ["<html><body>login</body></html>", {"not": "text"}])
+def test_document_that_is_not_the_configuration_fails_the_platform(client, monkeypatch, document):
+    monkeypatch.setattr(client, "get_system_configuration", lambda: document)
+    result = Engine(config({"settings": SETTINGS}), client, dry_run=True).run()
+
+    assert result.failed
+    assert result.changes == []
+    assert client.projects == {}
+
+
+def test_non_string_key_is_a_config_error():
+    with pytest.raises(ConfigError, match="Unknown keys at platform.settings: 1"):
+        config({"settings": {1: 2}})
+
+
+def test_configuration_that_is_not_xml_fails_the_platform(client, monkeypatch):
+    monkeypatch.setattr(client, "get_system_configuration", lambda: "<html>login")
+    result = Engine(config({"settings": SETTINGS}), client).run()
+
+    assert result.failed
+    assert any("not valid XML" in error for error in result.errors)
+    assert client.projects == {}
+
+
+def test_project_filter_skips_settings(client):
+    Engine(config({"settings": SETTINGS}), client, only_projects=["team-x"]).run()
+
+    assert not client.called("get_system_configuration")
+
+
+def test_no_settings_key_does_not_read_the_configuration(client):
+    Engine(config(EXAMPLE), client).run()
+
+    assert not client.called("get_system_configuration")
+
+
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        ([], "platform.settings must be a non-empty mapping"),
+        ({}, "platform.settings must be a non-empty mapping"),
+        ({"offline_mode": True}, "Unknown keys at platform.settings: offline_mode"),
+        ({"enforce": True}, "Unknown keys at platform.settings: enforce"),
+        ({"backups": {}}, "Unknown keys at platform.settings: backups"),
+        ({"file_upload_max_size_mb": "250"}, "file_upload_max_size_mb must be a whole number of 0 or more"),
+        ({"file_upload_max_size_mb": -5}, "file_upload_max_size_mb must be a whole number of 0 or more"),
+        ({"file_upload_max_size_mb": 2.5}, "file_upload_max_size_mb must be a whole number of 0 or more"),
+        ({"file_upload_max_size_mb": True}, "file_upload_max_size_mb must be a whole number of 0 or more"),
+        ({"trashcan_config": True}, "platform.settings.trashcan_config must be a non-empty mapping"),
+        ({"trashcan_config": {}}, "platform.settings.trashcan_config must be a non-empty mapping"),
+        ({"trashcan_config": {"allow_perm_deletes": True}}, "Unknown keys at platform.settings.trashcan_config"),
+        ({"trashcan_config": {"enabled": "false"}}, "trashcan_config.enabled must be true or false, got 'false'"),
+        ({"trashcan_config": {"enabled": 0}}, "trashcan_config.enabled must be true or false"),
+        ({"trashcan_config": {"retention_period_days": -1}}, "retention_period_days must be a whole number"),
+    ],
+)
+def test_invalid_platform_settings_rejected(settings, message):
+    with pytest.raises(ConfigError, match=message):
+        config({"settings": settings})
+
+
+def test_client_system_configuration_endpoints(monkeypatch):
+    client = ArtifactoryClient("https://fake.example.com", token="my-token")
+    calls = []
+
+    class Xml(Response):
+        text = "<config/>"
+        headers = {"Content-Type": "application/xml"}
+        encoding = None
+
+    def fake_request(method, url, **kwargs):
+        calls.append((method, url, kwargs.get("data"), kwargs.get("headers"), kwargs.get("json")))
+        return Xml(None)
+
+    monkeypatch.setattr(client.session, "request", fake_request)
+    url = "https://fake.example.com/artifactory/api/system/configuration"
+
+    assert client.get_system_configuration() == "<config/>"
+    client.patch_system_configuration({"trashcanConfig": {"enabled": False}})
+
+    assert calls == [
+        ("GET", url, None, None, None),
+        ("PATCH", url, "trashcanConfig:\n  enabled: false\n", {"Content-Type": "application/yaml"}, None),
+    ]
+
+
+def test_xml_without_charset_is_read_as_utf8(monkeypatch):
+    client = ArtifactoryClient("https://fake.example.com", token="my-token")
+    response = requests.Response()
+    response.status_code = 200
+    response.headers["Content-Type"] = "application/xml"
+    response._content = "<config><d>na\u00efve</d></config>".encode()
+    monkeypatch.setattr(client.session, "request", lambda *args, **kwargs: response)
+
+    assert client.get_system_configuration() == "<config><d>na\u00efve</d></config>"
+    assert response.encoding == "utf-8"

@@ -3,6 +3,7 @@ from typing import Any
 from urllib.parse import quote
 
 import requests
+import yaml
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -55,11 +56,15 @@ class ArtifactoryClient:
         path: str,
         json_body: Any = None,
         params: dict | None = None,
+        data: str | None = None,
+        headers: dict | None = None,
     ) -> Any:
         url = self.base_url + path
         logger.debug("%s %s", method, url)
         try:
-            response = self.session.request(method, url, json=json_body, params=params, timeout=self.timeout)
+            response = self.session.request(
+                method, url, json=json_body, params=params, data=data, headers=headers, timeout=self.timeout
+            )
         except requests.RequestException as exc:
             # Wrap transport errors so per-entity error handling catches them
             # and the run can continue with the remaining work.
@@ -74,6 +79,9 @@ class ArtifactoryClient:
         # Artifactory often uses vendor types like
         # application/vnd.org.jfrog.artifactory.system.Version+json
         content_type = response.headers.get("Content-Type", "")
+        if "xml" in content_type.lower() and response.encoding is None:
+            # Sent without a charset; guessing one is slow on a large document.
+            response.encoding = "utf-8"
         if "json" in content_type.lower() and response.content:
             try:
                 return response.json()
@@ -115,6 +123,20 @@ class ArtifactoryClient:
 
     def version(self) -> str:
         return self._get("/artifactory/api/system/version")["version"]
+
+    def get_system_configuration(self) -> str:
+        """The general configuration (config descriptor) as XML text."""
+        return self._get("/artifactory/api/system/configuration")
+
+    def patch_system_configuration(self, changes: dict) -> None:
+        # Only YAML is accepted (JSON answers 415). Every key that is sent
+        # counts as a change and raises the revision, also when it is equal.
+        self._request(
+            "PATCH",
+            "/artifactory/api/system/configuration",
+            data=yaml.safe_dump(changes),
+            headers={"Content-Type": "application/yaml"},
+        )
 
     # -- projects (Access API) -----------------------------------------------
 

@@ -27,6 +27,14 @@ class FakeClient:
         # repo key -> error raised by the per-repo GET only (e.g. 403).
         self.xray_config_errors: dict[str, ApiError] = {}
         self.fail_create_project = False
+        # General configuration (config descriptor) as on a fresh instance,
+        # trimmed to a few settings.
+        self.system_config: dict = {
+            "offlineMode": False,
+            "fileUploadMaxSizeMb": 100,
+            "revision": 0,
+            "trashcanConfig": {"enabled": True, "allowPermDeletes": False, "retentionPeriodDays": 14},
+        }
         # Group settings the server accepts but does not store (an older
         # version that does not know the field); "import" for the LDAP import.
         self.ignored_group_settings: set[str] = set()
@@ -149,6 +157,39 @@ class FakeClient:
         current["actions"] = actions
         if "description" in payload:
             current["description"] = payload["description"]
+
+    # -- general configuration -------------------------------------------------------
+
+    def get_system_configuration(self):
+        self._record("get_system_configuration")
+
+        def render(value):
+            if isinstance(value, dict):
+                return "".join(f"<{key}>{render(item)}</{key}>" for key, item in value.items())
+            return str(value).lower() if isinstance(value, bool) else str(value)
+
+        # Like the real API: XML, namespaced with the schema version.
+        return (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<config xmlns="http://artifactory.jfrog.org/xsd/3.5.11">{render(self.system_config)}</config>'
+        )
+
+    def patch_system_configuration(self, changes):
+        self._record("patch_system_configuration", changes)
+
+        def merge(target, source):
+            for key, value in source.items():
+                if key not in target:
+                    raise ApiError(400, f'Key "{key}" is not part of the configuration')
+                if isinstance(value, dict):
+                    merge(target[key], value)
+                else:
+                    target[key] = value
+
+        merge(self.system_config, changes)
+        # Like the real API: every patch raises the revision, also when the
+        # values were already equal.
+        self.system_config["revision"] += 1
 
     # -- projects ---------------------------------------------------------------
 

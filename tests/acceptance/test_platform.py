@@ -1,9 +1,13 @@
 """Global environments and roles, which Artifactory OSS supports in full, so
 these tests apply for real. Platform never deletes, so the names are fixed
-and the tests pass again on an instance where they already ran. Groups are
-not available on OSS; only that failure is tested."""
+and the tests pass again on an instance where they already ran. The general
+settings work on OSS too. Groups are not available on OSS; only that failure
+is tested."""
+
+import re
 
 import pytest
+import requests
 
 from artiform.config import Config, parse_config
 from artiform.exceptions import ApiError
@@ -94,3 +98,37 @@ def test_groups_fail_cleanly_on_oss(client):
 
     assert result.failed
     assert any("platform/groups" in error and "403" in error for error in result.errors)
+
+
+def test_settings_are_applied_and_a_second_run_does_not_touch_the_configuration(client):
+    settings = {"file_upload_max_size_mb": 123, "trashcan_config": {"enabled": True, "retention_period_days": 21}}
+
+    assert not run(client, platform_config({"settings": settings})).failed
+
+    xml = client.get_system_configuration()
+    assert "<fileUploadMaxSizeMb>123</fileUploadMaxSizeMb>" in xml
+    assert "<retentionPeriodDays>21</retentionPeriodDays>" in xml
+
+    # Every patch raises the revision, also with equal values.
+    second = run(client, platform_config({"settings": settings}))
+    assert not second.failed
+    assert second.changes == []
+    revision = re.search(r"<revision>(\d+)</revision>", xml)
+    assert revision is not None
+    assert revision.group(0) in client.get_system_configuration()
+
+
+def test_settings_patch_only_accepts_yaml_and_known_keys(client):
+    with pytest.raises(ApiError) as exc:
+        client.patch_system_configuration({"noSuchSetting": 1})
+
+    assert exc.value.status_code == 400
+    assert "not part of the configuration" in str(exc.value)
+
+    response = requests.patch(
+        f"{URL}/artifactory/api/system/configuration",
+        json={"fileUploadMaxSizeMb": 123},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        timeout=30,
+    )
+    assert response.status_code == 415

@@ -9,7 +9,13 @@ from artiform.diff import changed_fields, needs_update
 from artiform.exceptions import ArtiformError, ConfigError
 from artiform.processors import SECTION_PROCESSORS
 from artiform.processors.base import Change, SectionProcessor, apply_change
-from artiform.processors.platform import PLATFORM, EnvironmentsProcessor, GroupsProcessor, RolesProcessor
+from artiform.processors.platform import (
+    PLATFORM,
+    EnvironmentsProcessor,
+    GroupsProcessor,
+    RolesProcessor,
+    SettingsProcessor,
+)
 from artiform.util import deep_merge
 
 logger = logging.getLogger("artiform")
@@ -149,16 +155,19 @@ class Engine:
             " (dry-run)" if self.dry_run else "",
         )
 
-    # -- platform: global environments, roles and groups ---------------------------
+    # -- platform: global environments, roles, groups and settings -----------------
 
     def _process_platform(self, result: RunResult) -> bool:
-        """Environments first, then the roles that use them, then the groups. Returns False
-        when anything failed, so the projects must not be processed."""
+        """Environments first, then the roles that use them, then the groups
+        and the settings. Returns False when anything failed, so the projects
+        must not be processed."""
         platform = self.config.platform
         if not platform:
             return True
         if self.only_projects:
-            logger.warning("Skipping platform (environments, roles and groups) because a project filter is active")
+            logger.warning(
+                "Skipping platform (environments, roles, groups and settings) because a project filter is active"
+            )
             return True
         logger.info("* Processing platform")
         environments = platform.get("environments", [])
@@ -166,6 +175,7 @@ class Engine:
             (EnvironmentsProcessor(self.client), {name: {} for name in environments}),
             (RolesProcessor(self.client, environments), platform.get("roles", {})),
             (GroupsProcessor(self.client), platform.get("groups", {})),
+            (SettingsProcessor(self.client), platform.get("settings", {})),
         ]
         ok = True
         for processor, section_cfg in steps:

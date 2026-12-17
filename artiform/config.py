@@ -28,7 +28,13 @@ PROJECT_SETTINGS_KEYS = {
     "storage_quota_bytes",
 }
 PROJECT_SECTION_KEYS = {"repositories", "members", "cleanup_policies"}
-KNOWN_PLATFORM_KEYS = {"environments", "roles", "groups"}
+KNOWN_PLATFORM_KEYS = {"environments", "roles", "groups", "settings"}
+# A fixed list on purpose: the same Artifactory configuration also holds
+# repositories, LDAP and backups, which must not be reachable from here.
+PLATFORM_SETTINGS: dict[str, type | dict[str, type]] = {
+    "file_upload_max_size_mb": int,
+    "trashcan_config": {"enabled": bool, "retention_period_days": int},
+}
 # Each of these grants rights on the whole instance; literal booleans only.
 GROUP_FLAG_KEYS = {
     "admin_privileges",
@@ -75,8 +81,8 @@ class Config:
     artifactory: ArtifactorySettings
     projects: dict[str, ProjectConfig]
     enforce_projects: bool = False
-    # Global environments, roles and group rights: {"environments": [...],
-    # "roles": {...}, "groups": {...}}, each key only when configured. None when there is no platform key.
+    # "environments", "roles", "groups" and "settings", each key only when
+    # configured. None when there is no platform key.
     platform: dict | None = None
 
 
@@ -251,7 +257,7 @@ def _parse_platform(section: dict) -> dict:
         raise ConfigError("'platform' must be a mapping")
     if "enforce" in section:
         raise ConfigError(
-            "platform does not support 'enforce': environments, roles and groups are never deleted; "
+            "platform does not support 'enforce': nothing under platform is ever deleted; "
             "removing an entry from the config only stops managing it"
         )
     _require_known_keys(section, KNOWN_PLATFORM_KEYS, "platform")
@@ -289,7 +295,41 @@ def _parse_platform(section: dict) -> dict:
         platform["roles"] = roles
     if "groups" in section:
         platform["groups"] = _parse_platform_groups(section["groups"])
+    if "settings" in section:
+        platform["settings"] = _parse_platform_settings(section["settings"])
     return platform
+
+
+def _parse_platform_settings(settings) -> dict:
+    """Returns the settings flattened: 'trashcan_config.enabled' -> value."""
+    if not isinstance(settings, dict) or not settings:
+        raise ConfigError("platform.settings must be a non-empty mapping")
+    _require_known_keys(settings, set(PLATFORM_SETTINGS), "platform.settings")
+    flat: dict = {}
+    for key, value in settings.items():
+        expected = PLATFORM_SETTINGS[key]
+        if isinstance(expected, dict):
+            if not isinstance(value, dict) or not value:
+                raise ConfigError(f"platform.settings.{key} must be a non-empty mapping")
+            _require_known_keys(value, set(expected), f"platform.settings.{key}")
+            for sub_key, sub_value in value.items():
+                flat[f"{key}.{sub_key}"] = _require_setting(sub_value, expected[sub_key], f"{key}.{sub_key}")
+        else:
+            flat[key] = _require_setting(value, expected, key)
+    return flat
+
+
+def _require_setting(value, expected: type, name: str):
+    where = f"platform.settings.{name}"
+    # Strict on purpose: env var substitution always produces strings, and
+    # bool("false") is True.
+    if expected is bool:
+        if not isinstance(value, bool):
+            raise ConfigError(f"{where} must be true or false, got {value!r}")
+    elif isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        # Artifactory itself accepts a negative number.
+        raise ConfigError(f"{where} must be a whole number of 0 or more, got {value!r}")
+    return value
 
 
 def _parse_platform_groups(groups) -> dict:
@@ -532,5 +572,6 @@ def _require_known_keys(mapping: dict, known: set[str], where: str) -> None:
     unknown = set(mapping) - known
     if unknown:
         raise ConfigError(
-            f"Unknown keys at {where}: {', '.join(sorted(unknown))} (expected one of: {', '.join(sorted(known))})"
+            f"Unknown keys at {where}: {', '.join(sorted(map(str, unknown)))} "
+            f"(expected one of: {', '.join(sorted(known))})"
         )

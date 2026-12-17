@@ -1,6 +1,10 @@
+# The XML comes from the Artifactory this run administers, not from a third party.
+import xml.etree.ElementTree as ET  # nosec B405
+
 from artiform.client import ArtifactoryClient
 from artiform.exceptions import ArtiformError
 from artiform.processors.base import SectionProcessor
+from artiform.util import snake_to_camel_key
 
 LDAP_KEY = "import_from_ldap"
 
@@ -238,3 +242,68 @@ class GroupsProcessor(SectionProcessor):
             # A field the server leaves out is off (or empty).
             return "" if key == "description" else False
         return have
+
+
+class SettingsProcessor(SectionProcessor):
+    """Manages general settings of the instance, which live in the
+    Artifactory configuration (config descriptor). Each setting is an entity
+    keyed by its path ('trashcan_config.enabled') with a single value."""
+
+    section = "settings"
+
+    def desired_entities(self, project_key: str, cfg: dict) -> dict[str, dict]:
+        return {name: {"value": value} for name, value in cfg.items()}
+
+    def current_entities(self, project_key: str, desired: dict[str, dict]) -> dict[str, dict]:
+        document = self.client.get_system_configuration()
+        try:
+            root = ET.fromstring(document)  # nosec B314
+        except (ET.ParseError, TypeError) as exc:
+            raise ArtiformError(f"the Artifactory configuration is not valid XML: {exc}") from exc
+        # Any other well-formed document (a login page) is not the configuration.
+        if root.tag.rpartition("}")[2] != "config":
+            raise ArtiformError(f"expected the Artifactory configuration, got a <{root.tag}> document")
+        current = {}
+        for name, want in desired.items():
+            # The descriptor is namespaced with its schema version.
+            element = root.find("/".join(f"{{*}}{key}" for key in self._keys(name)))
+            text = (element.text or "").strip() if element is not None else ""
+            current[name] = {"value": self._parse(text, want["value"])}
+        return current
+
+    def validate_update(self, project_key: str, name: str, desired: dict, current: dict) -> None:
+        # In dry-run too, so the plan does not promise what the apply rejects.
+        if current["value"] is None:
+            raise ArtiformError("the configuration of this Artifactory does not have this setting")
+
+    def create_entity(self, project_key: str, name: str, desired: dict) -> None:
+        raise ArtiformError("settings always exist")
+
+    def update_entity(self, project_key: str, name: str, desired: dict, current: dict) -> None:
+        changes = desired["value"]
+        for key in reversed(self._keys(name)):
+            changes = {key: changes}
+        self.client.patch_system_configuration(changes)
+
+    def delete_entity(self, project_key: str, name: str) -> None:
+        raise ArtiformError("platform never deletes settings")
+
+    def describe_update(self, current: dict, desired: dict) -> str:
+        return f"{current['value']!r} -> {desired['value']!r}"
+
+    @staticmethod
+    def _keys(name: str) -> list[str]:
+        return [snake_to_camel_key(part) for part in name.split(".")]
+
+    @staticmethod
+    def _parse(text: str, like: bool | int) -> bool | int | str | None:
+        """The XML text as the type of the configured value; None when the
+        configuration does not have the setting."""
+        if not text:
+            return None
+        if isinstance(like, bool):
+            return text == "true"
+        try:
+            return int(text)
+        except ValueError:
+            return text

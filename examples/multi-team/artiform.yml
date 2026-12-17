@@ -36,6 +36,12 @@ platform:
     platform-admins:
       import_from_ldap: corporate-ldap-groups
       admin_privileges: true
+  # General settings of the instance.
+  settings:
+    file_upload_max_size_mb: 100
+    trashcan_config:
+      enabled: true
+      retention_period_days: 14
 
 # One file per team under projects/; each file may only contain 'projects:'.
 include_projects: projects/*.yml
