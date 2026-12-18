@@ -44,7 +44,7 @@ roles, groups and settings come first, before any project:
 ```
 INFO * Processing platform
 INFO ➕ CREATE platform/environments/EXTERNAL
-INFO ✏️ UPDATE platform/roles/Developer (environments: +EXTERNAL)
+INFO ✏️ UPDATE platform/roles/Viewer (environments: +PROD)
 ```
 
 If one of these changes fails, the remaining platform changes are still

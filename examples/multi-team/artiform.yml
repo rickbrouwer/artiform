@@ -18,17 +18,24 @@ defaults:
 # Global environments and roles. The central remotes of the 'shared' project
 # live in an environment of their own, so Deploy/Cache (needed to fetch a new
 # artifact through a remote) can be granted there without extra rights on the
-# teams' DEV or PROD repositories. See docs/reference/platform.md.
+# teams' DEV or PROD repositories. Members combine these roles, see
+# docs/reference/repositories.md.
 platform:
   environments: [EXTERNAL]
   roles:
-    # Predefined role: only its environments are managed.
+    # Predefined roles: only their environments are managed.
+    Viewer:
+      environments: [DEV, PROD]
     Developer:
-      environments: [DEV, EXTERNAL]
-    # Custom role for members without the Developer role.
+      environments: [DEV]
+    # Custom roles: created with the listed environments and actions.
     Remote Cache User:
       description: "Read and cache through the shared remotes"
       environments: [EXTERNAL]
+      actions: [READ_REPOSITORY, DEPLOY_CACHE_REPOSITORY]
+    Promoter:
+      description: "Deploy promoted artifacts to PROD"
+      environments: [PROD]
       actions: [READ_REPOSITORY, DEPLOY_CACHE_REPOSITORY]
   # Instance-wide rights of a group. Only possible in this file, so a team
   # cannot make its own group administrator.
@@ -54,7 +61,8 @@ projects:
     display_name: "Shared repositories (platform)"
     repositories:
       enforce: true
-      # Universal remotes: shared with every project, including future ones.
+      # An explicit list documents in Git who consumes a remote. 'all: true'
+      # instead shares with every project, including future ones.
       shared-docker-remote:
         type: remote
         package_type: docker
@@ -63,15 +71,14 @@ projects:
         username: $DOCKER_REMOTE_USERNAME   # masked CI variables
         password: $DOCKER_REMOTE_PASSWORD
         share_with:
-          all: true
+          projects: [team-x, team-y]
       shared-npm-remote:
         type: remote
         package_type: npm
         environments: [EXTERNAL]
         url: https://registry.npmjs.org
         share_with:
-          all: true
-      # Niche remotes: an explicit list documents in Git who consumes it.
+          projects: [team-x]
       shared-gradle-plugins-remote:
         type: remote
         package_type: maven

@@ -73,3 +73,27 @@ def test_multi_team_roles_cover_the_environment_of_the_shared_remotes(multi_team
     for project_key, repo_key, spec in repositories(multi_team_config):
         if spec.get("type") == "remote" and spec.get("share_with"):
             assert set(spec["environments"]) <= covered, f"{project_key}/{repo_key} is in an environment without cache"
+
+
+def test_multi_team_cache_right_on_the_remotes_reaches_no_internal_environment(multi_team_config):
+    # One action list per role: Deploy/Cache next to DEV or PROD would also
+    # allow deploys to the teams' own repositories.
+    remote_environments = {
+        environment.casefold()
+        for _, _, spec in repositories(multi_team_config)
+        if spec.get("type") == "remote"
+        for environment in spec["environments"]
+    }
+    assert remote_environments.isdisjoint({"dev", "prod"})
+    roles = multi_team_config.platform["roles"]
+    for name, role in roles.items():
+        environments = {environment.casefold() for environment in role["environments"]}
+        if environments & remote_environments:
+            assert environments <= remote_environments, f"{name} reaches the remotes and an internal environment"
+    assert roles["Developer"]["environments"] == ["DEV"]
+
+
+def test_multi_team_people_get_no_role_that_deploys_to_an_internal_environment(multi_team_config):
+    for project in multi_team_config.projects.values():
+        for group, member in project.sections.get("members", {}).get("groups", {}).items():
+            assert set(member["roles"]) <= {"Viewer", "Remote Cache User"}, f"{project.key}/{group}"

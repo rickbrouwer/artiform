@@ -9,8 +9,8 @@ instance-wide settings of **groups**, such as admin privileges, and a few
 platform:
   environments: [EXTERNAL]
   roles:
-    Developer:                    # predefined: only the listed fields are managed
-      environments: [DEV, EXTERNAL]
+    Viewer:                       # predefined: only the listed fields are managed
+      environments: [DEV, PROD]
     Remote Cache User:            # unknown role: created as a custom global role
       description: "Read and cache through shared remotes"
       environments: [EXTERNAL]
@@ -55,6 +55,9 @@ Each key under `roles` is the name of a global role:
   entries not in your list are removed from the role.
 - A role that **does not exist** is created as a custom global role. It
   needs both `environments` and `actions`.
+- A role has one list of actions for all of its environments. Different
+  rights per environment take several roles on the same member, as in the
+  [recommended setup](repositories.md#recommended-setup-a-platform-owned-project-for-central-repositories).
 - Lists are compared ignoring order, environment names also ignoring case.
 - Action names are passed to Artifactory as they are. `GET
   /access/api/v1/roles` shows the names your version knows, with the
@@ -66,7 +69,7 @@ Every change names each environment and action it adds (`+`) and removes
 ```
 INFO * Processing platform
 INFO ➕ CREATE platform/environments/EXTERNAL
-INFO ✏️ UPDATE platform/roles/Developer (environments: +EXTERNAL)
+INFO ✏️ UPDATE platform/roles/Viewer (environments: +PROD)
 INFO ➕ CREATE platform/roles/Remote Cache User (environments: +EXTERNAL; actions: +DEPLOY_CACHE_REPOSITORY +READ_REPOSITORY)
 ```
 
