@@ -28,6 +28,24 @@ projects:
           roles: [Developer, Viewer, Remote Cache User]
         team-x-release:
           roles: [Viewer, Promoter]
+    # Pipelines of the team's GitLab group: any branch may build, only
+    # protected branches and tags may promote.
+    identity_mappings:
+      enforce: true
+      gitlab:
+        team-x-build:
+          priority: 2
+          claims:
+            namespace_path: team-x
+          username: team-x-ci
+          roles: [Developer, Viewer, Remote Cache User]
+        team-x-promote:
+          priority: 1
+          claims:
+            namespace_path: team-x
+            ref_protected: "true"
+          username: team-x-release
+          roles: [Viewer, Promoter]
     cleanup_policies:
       enforce: true
       generate:

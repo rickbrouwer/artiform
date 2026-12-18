@@ -49,6 +49,13 @@ platform:
     trashcan_config:
       enabled: true
       retention_period_days: 14
+  # OIDC integrations, so pipelines log in without a stored secret. The
+  # teams map their own pipelines to project roles in their team file.
+  oidc:
+    gitlab:
+      issuer_url: https://gitlab.example.com
+    jenkins:
+      issuer_url: https://jenkins.example.com/oidc
 
 # One file per team under projects/; each file may only contain 'projects:'.
 include_projects: projects/*.yml

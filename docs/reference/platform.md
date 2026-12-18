@@ -1,9 +1,9 @@
-# Platform: global environments, roles, groups and settings
+# Platform: global environments, roles, groups, settings and OIDC integrations
 
 The top-level `platform` key manages the **global environments** and
 **global roles** of the instance, the ones every project shares, and the
-instance-wide settings of **groups**, such as admin privileges, and a few
-**general settings** of the instance:
+instance-wide settings of **groups**, such as admin privileges, a few
+**general settings** of the instance and its **OIDC integrations**:
 
 ```yaml
 platform:
@@ -24,6 +24,9 @@ platform:
     trashcan_config:
       enabled: true
       retention_period_days: 14
+  oidc:
+    gitlab:
+      issuer_url: https://gitlab.example.com
 ```
 
 `platform` belongs in the main config file; a
@@ -125,10 +128,42 @@ INFO ✏️ UPDATE platform/settings/trashcan_config.retention_period_days (14 -
 The values only accept a literal number or boolean, not a value from an
 [environment variable](../configuration.md#environment-variables).
 
+## OIDC integrations
+
+Each key under `oidc` is the name of an OIDC integration, which lets
+pipelines of that provider exchange their own ID token for a short-lived
+Artifactory token:
+
+```yaml
+platform:
+  oidc:
+    gitlab:
+      issuer_url: https://gitlab.example.com
+    jenkins:
+      description: "Jenkins controller"
+      issuer_url: https://jenkins.example.com/oidc
+      audience: artifactory
+```
+
+| Field | In the UI | Meaning |
+|---|---|---|
+| `issuer_url` | Provider URL | Must match the URL in the provider's OpenID configuration |
+| `audience` | Audience | Must match the audience the provider puts in its tokens |
+| `token_issuer` | Token Issuer | Only when the issuer in the tokens differs from `issuer_url` |
+| `description` | Description | Free text |
+
+- An integration that **does not exist** is created with the provider type
+  *Generic OpenID Connect*, which covers GitLab and Jenkins. It needs
+  `issuer_url`.
+- An integration that **exists** is updated. Only the fields you list are
+  compared and changed; its provider type is left as it is.
+- Which pipeline gets which rights is set per project, under
+  [`identity_mappings`](identity_mappings.md).
+
 ## Order and failures
 
-The platform is processed first: environments, then roles, then groups and
-settings, then the projects. If any platform change fails, **no project is processed** and
+The platform is processed first: environments, then roles, then groups,
+settings and OIDC integrations, then the projects. If any platform change fails, **no project is processed** and
 `enforce_projects` does not run; the run still logs its summary and exits
 with code 2. A repository moved to an environment that no role covers yet
 would take access away from every team, so the projects wait until the
@@ -140,6 +175,7 @@ These are reported as failed changes, in a dry-run too:
   listed in `platform.environments`,
 - a new role without `environments` or without `actions`,
 - a group that does not exist and has no `import_from_ldap`,
+- a new OIDC integration without `issuer_url`,
 - any change to `Project Admin`, which Artifactory does not allow; that
   role always has every environment and action.
 
@@ -163,3 +199,7 @@ these settings affect every project, not only the filtered ones.
   instances only. Artifactory counts every write as a new revision of that
   configuration, so ArtiForm only sends a setting whose value differs.
 - Environments and roles require Artifactory >= 7.53.1, groups >= 7.49.3.
+- OIDC integrations require an Enterprise X or Enterprise+ license. They
+  were built from the JFrog documentation and not yet run against a
+  licensed Artifactory; see
+  [identity mappings](identity_mappings.md#known-behaviors).

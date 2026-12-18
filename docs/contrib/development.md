@@ -36,7 +36,7 @@ policies are Pro or Enterprise features), so the tests cover the HTTP layer,
 a dry run and how ArtiForm reports those limits. The exception is
 [`platform`](../reference/platform.md): OSS supports global environments
 and roles and the general settings in full, so those tests apply for real
-(groups are not supported on OSS). Testing the project
+(groups and OIDC integrations are not supported on OSS). Testing the project
 management itself against a licensed Artifactory is the goal once a license
 is available for CI.
 

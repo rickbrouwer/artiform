@@ -14,12 +14,14 @@ file in Git, and let a CI pipeline reconcile Artifactory against it.
 | `projects` | `/access/api/v1/projects` | create, update, enforce-delete |
 | `repositories` | `/artifactory/api/repositories` + project attach + Xray `repos_config` | per project, any repo type/field, sharing across projects, Xray retention and index patterns |
 | `members` | `/access/api/v1/projects/{key}/users\|groups` | roles per user/group, LDAP group import |
+| `identity_mappings` | `/access/api/v1/oidc/{name}/identity_mappings` | OIDC token claims to project roles, for keyless CI pipelines |
 | `cleanup_policies` | `/artifactory/api/cleanup/packages/policies` | project-scoped package cleanup |
-| `platform` | `/access/api/v1/environments` + `/access/api/v1/roles` + `/access/api/v2/groups` + `/artifactory/api/system/configuration` | global environments and roles, admin privileges of groups, general settings (upload size, trash can); create and update, never deleted |
+| `platform` | `/access/api/v1/environments` + `/access/api/v1/roles` + `/access/api/v2/groups` + `/artifactory/api/system/configuration` + `/access/api/v1/oidc` | global environments and roles, admin privileges of groups, general settings (upload size, trash can), OIDC integrations; create and update, never deleted |
 
 Requirements: Artifactory self-hosted 7.x with a license that includes
 Projects. Package cleanup policies additionally require Artifactory >= 7.98.7
-with an Enterprise X or Enterprise+ license.
+with an Enterprise X or Enterprise+ license. OIDC integrations and identity
+mappings require Artifactory >= 7.94, also with one of those licenses.
 
 ## Quick start
 
@@ -75,6 +77,7 @@ artiform --dry-run            # review, then run without --dry-run
 - Reference: [projects](docs/reference/projects.md),
   [repositories](docs/reference/repositories.md) (incl. generators and
   sharing with other projects, Xray retention), [members](docs/reference/members.md),
+  [identity mappings](docs/reference/identity_mappings.md),
   [cleanup policies](docs/reference/cleanup_policies.md),
   [platform](docs/reference/platform.md) (global environments and roles,
   admin privileges of groups, general settings)

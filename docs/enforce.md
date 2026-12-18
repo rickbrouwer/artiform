@@ -6,8 +6,8 @@ authoritative: whatever exists in Artifactory but not in the config gets
 
 ## Per section
 
-`enforce: true` inside `repositories`, `members` or `cleanup_policies`
-deletes unmanaged entities of that section in that project:
+`enforce: true` inside `repositories`, `members`, `identity_mappings` or
+`cleanup_policies` deletes unmanaged entities of that section in that project:
 
 ```yaml
 projects:
@@ -25,7 +25,8 @@ Artifactory but are not in the config, deleting their repositories first.
 ## Platform
 
 [`platform`](reference/platform.md) never deletes: global environments,
-roles and groups are only created and updated, and settings only changed.
+roles, groups and OIDC integrations are only created and updated, and
+settings only changed.
 Removing an entry from the config only stops managing it. An `enforce` key under `platform` is rejected.
 
 ## Safety guards

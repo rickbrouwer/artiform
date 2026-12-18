@@ -17,6 +17,7 @@ projects:
 
     repositories: ...               # see reference/repositories.md
     members: ...                    # see reference/members.md
+    identity_mappings: ...          # see reference/identity_mappings.md
     cleanup_policies: ...           # see reference/cleanup_policies.md
 ```
 

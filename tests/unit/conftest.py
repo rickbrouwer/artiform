@@ -18,6 +18,11 @@ class FakeClient:
         self.repo_shares: dict[str, dict] = {}
         self.groups: dict[str, dict] = {}
         self.memberships: dict[tuple[str, str], dict[str, list[str]]] = {}
+        self.oidc: dict[str, dict] = {}
+        # integration name -> mapping name -> mapping.
+        self.identity_mappings: dict[str, dict[str, dict]] = {}
+        # True: a new mapping ends up global, whatever its scope says.
+        self.identity_mappings_created_global = False
         self.policies: dict[str, dict] = {}
         self.xray_configs: dict[str, dict] = {}
         self.cleanup_api_available = True
@@ -376,6 +381,64 @@ class FakeClient:
             raise NotFoundError(f"group {name} not found")
         # PATCH: only the given fields change.
         self.groups[name].update(self._stored_group_settings(payload))
+
+    # -- OIDC integrations and identity mappings ---------------------------------------
+    # Modeled on the JFrog documentation only; not verified against a server.
+
+    def list_oidc_configurations(self):
+        return copy.deepcopy(list(self.oidc.values()))
+
+    def get_oidc_configuration(self, name):
+        return copy.deepcopy(self.oidc.get(name))
+
+    def create_oidc_configuration(self, payload):
+        self._record("create_oidc_configuration", payload)
+        if payload["name"] in self.oidc:
+            raise ApiError(409, f"OIDC configuration {payload['name']} already exists")
+        self.oidc[payload["name"]] = copy.deepcopy(payload)
+
+    def update_oidc_configuration(self, name, payload):
+        self._record("update_oidc_configuration", name, payload)
+        if name not in self.oidc:
+            raise NotFoundError("OIDC configuration not found")
+        # Treated as a full replace, the worst case for the caller.
+        self.oidc[name] = copy.deepcopy(payload)
+
+    def _mappings(self, provider):
+        if provider not in self.oidc:
+            raise NotFoundError("OIDC configuration not found")
+        return self.identity_mappings.setdefault(provider, {})
+
+    def list_identity_mappings(self, provider, project_key):
+        mappings = self._mappings(provider).values()
+        return copy.deepcopy([mapping for mapping in mappings if mapping.get("project_key") == project_key])
+
+    def create_identity_mapping(self, provider, project_key, payload):
+        self._record("create_identity_mapping", provider, project_key, payload)
+        mappings = self._mappings(provider)
+        if payload["name"] in mappings:
+            raise ApiError(409, f"identity mapping {payload['name']} already exists")
+        stored = copy.deepcopy(payload)
+        # As documented: the project is derived from the roles scope.
+        match = re.match(r"applied-permissions/roles:([^:]+):", payload["token_spec"]["scope"])
+        if match and not self.identity_mappings_created_global:
+            stored["project_key"] = match.group(1)
+        mappings[payload["name"]] = stored
+
+    def update_identity_mapping(self, provider, project_key, name, payload):
+        self._record("update_identity_mapping", provider, project_key, name, payload)
+        mappings = self._mappings(provider)
+        if name not in mappings:
+            raise NotFoundError("Identity mapping not found")
+        # Treated as a full replace, the worst case for the caller.
+        mappings[name] = copy.deepcopy(payload)
+
+    def delete_identity_mapping(self, provider, project_key, name):
+        self._record("delete_identity_mapping", provider, project_key, name)
+        mappings = self._mappings(provider)
+        if name not in mappings:
+            raise NotFoundError("Identity mapping not found")
+        del mappings[name]
 
     # -- membership -----------------------------------------------------------------
 
