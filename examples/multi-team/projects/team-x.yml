@@ -22,7 +22,12 @@ projects:
       groups:
         team-x-developers:
           import_from_ldap: corporate-ldap-groups
-          roles: [Developer]
+          roles: [Viewer, Remote Cache User]
+      users:
+        team-x-ci:
+          roles: [Developer, Viewer, Remote Cache User]
+        team-x-release:
+          roles: [Viewer, Promoter]
     cleanup_policies:
       enforce: true
       generate:

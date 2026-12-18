@@ -43,6 +43,13 @@ repositories:
     default_deployment_repo: team-x-maven-dev-local
 ```
 
+A local, remote or federated repository that gets no `environments` from
+its own entry, from `generate` or from `defaults.repository` is placed in
+`DEV`, whatever its type. A remote that belongs in another environment (see
+the [recommended setup](#recommended-setup-a-platform-owned-project-for-central-repositories))
+needs its own `environments` line: `defaults.repository` cannot set it for
+the remotes alone, since it merges into every repository.
+
 ## Remote repository credentials
 
 Upstream `username`/`password` of a remote are ordinary passthrough fields;
@@ -157,7 +164,7 @@ projects:
     display_name: "Shared repositories (platform)"
     repositories:
       enforce: true
-      # Universal remotes: every team gets them, now and in the future.
+      # An explicit list documents in Git who consumes a remote.
       shared-docker-remote:
         type: remote
         package_type: docker
@@ -165,36 +172,51 @@ projects:
         username: $DOCKER_REMOTE_USERNAME
         password: $DOCKER_REMOTE_PASSWORD
         share_with:
-          all: true
-      # Niche remotes: an explicit list documents in Git who consumes it.
+          projects: [team-x, team-y]
       shared-gradle-plugins-remote:
         type: remote
         package_type: maven
         url: https://plugins.gradle.org/m2
         share_with:
-          projects: [team-x, team-y]
+          projects: [team-x]
 ```
 
-Use `all: true` for remotes everyone needs (new projects are covered
-automatically, no config change per team) and explicit `projects:` lists for
-niche repos, where "who uses this" is valuable information in Git.
+Prefer an explicit `projects:` list: a project only reaches the remotes it
+is listed for, and "who uses this" is reviewable in Git. The price is that
+every new project has to be added to each remote it needs. `all: true`
+(*Auto share with all projects* in the UI) covers new projects without a
+config change, but no project can be left out of it; keep it for a remote
+that really is for everyone.
 
-Put the central remotes in an environment of their own. Fetching a new
-artifact through a remote needs a role with Deploy/Cache in the environment
-of that remote (see [Notes](#notes)). In `DEV` or `PROD` that means handing
-out Deploy/Cache on the teams' own repositories of that environment as
-well; in a separate environment the right covers the remotes and nothing
-else. [`platform`](platform.md) creates the environment and adds it to the
+Put the central remotes in an environment of their own, the "External
+Stage" pattern of the
+[JFrog best practices](https://docs.jfrog.com/projects/docs/projects-setup-best-practices):
+people read and cache through the remotes, but only read the internal `DEV`
+and `PROD` repositories, so nothing gets there by a manual upload. Fetching
+a new artifact through a remote needs a role with Deploy/Cache in the
+environment of that remote (see [Notes](#notes)). In `DEV` or `PROD` that
+means handing out Deploy/Cache on the teams' own repositories of that
+environment as well; in a separate environment the right covers the remotes
+and nothing else.
+
+A role has one list of actions, which applies in all of its environments.
+"Read in `DEV` and `PROD`, cache in `EXTERNAL`" is therefore two roles on
+the same member. [`platform`](platform.md) creates the environment and the
 roles:
 
 ```yaml
 platform:
   environments: [EXTERNAL]
   roles:
-    Developer:
-      environments: [DEV, EXTERNAL]
-    Remote Cache User:          # for members without the Developer role
+    Viewer:                     # read the internal stages
+      environments: [DEV, PROD]
+    Remote Cache User:          # read and cache through the remotes
       environments: [EXTERNAL]
+      actions: [READ_REPOSITORY, DEPLOY_CACHE_REPOSITORY]
+    Developer:                  # deploy to DEV
+      environments: [DEV]
+    Promoter:                   # deploy to PROD
+      environments: [PROD]
       actions: [READ_REPOSITORY, DEPLOY_CACHE_REPOSITORY]
 
 projects:
@@ -203,7 +225,44 @@ projects:
       shared-docker-remote:
         environments: [EXTERNAL]
         ...
+  team-x:
+    members:
+      groups:
+        team-x-developers:      # people
+          roles: [Viewer, Remote Cache User]
+      users:
+        team-x-ci:              # builds
+          roles: [Developer, Viewer, Remote Cache User]
+        team-x-release:         # promotes from DEV to PROD
+          roles: [Viewer, Promoter]
 ```
+
+| Member | `DEV` | `PROD` | `EXTERNAL` |
+|---|---|---|---|
+| People | read | read | read, cache |
+| Build identity | read, deploy | read | read, cache |
+| Release identity | read | read, deploy | - |
+
+The environments of a predefined role differ per instance, because a
+platform admin can change them (`GET /access/api/v1/roles` shows yours). A
+listed `environments` is authoritative, so `Developer: [DEV]` also takes
+`PROD` away where the role had it.
+
+`Promoter` is enough for a promotion that copies new versions. One that
+moves them out of `DEV`, or overwrites a path or tag in `PROD`, needs
+`DELETE_OVERWRITE_REPOSITORY` in that environment as well.
+
+JFrog's pattern keeps people from deploying to `DEV`. To let them do so
+anyway, for example with a local `mvn deploy`, give them `Developer` as
+well:
+
+```yaml
+team-x-developers:
+  roles: [Viewer, Remote Cache User, Developer]
+```
+
+The `platform` config stays the same; with `Developer` limited to `DEV`
+they still cannot write to `PROD`.
 
 Every role that has to reach the remotes needs the environment, also the
 ones that only read the cache. The platform is processed before the
@@ -263,8 +322,17 @@ few reviewable lines in the platform file, next to the team's own shares.
 Notes:
 
 - Promotion itself (dev-local -> prod-local) is a pipeline concern, not
-  ArtiForm's; project roles already gate it, since Developers can only
-  write to DEV-environment repos and Release Managers to PROD.
+  ArtiForm's. Project roles gate it only when the global roles are set up
+  for it. On a fresh Artifactory 7.161 `Developer`, `Contributor` and
+  `Viewer` cover `DEV` only and `Release Manager` has no repository
+  actions at all, so nobody but a `Project Admin` can deploy to a
+  PROD-environment repo. A platform admin can change that, and JFrog's own
+  [example](https://docs.jfrog.com/projects/docs/manage-project-roles)
+  has a `Developer` that writes in `DEV` and `PROD`, so check
+  `GET /access/api/v1/roles` on your instance. The `platform.roles` of the
+  [recommended setup](#recommended-setup-a-platform-owned-project-for-central-repositories)
+  make the gate explicit: `Developer` is limited to `DEV` and only the
+  release identity has a role that deploys in `PROD`.
 - Virtual repositories cannot themselves be shared; the clusters' pull
   accounts get read access through a membership (e.g. Viewer) in the
   platform project.

@@ -22,4 +22,9 @@ projects:
       groups:
         team-y-developers:
           import_from_ldap: corporate-ldap-groups
-          roles: [Developer]
+          roles: [Viewer, Remote Cache User]
+      users:
+        team-y-ci:
+          roles: [Developer, Viewer, Remote Cache User]
+        team-y-release:
+          roles: [Viewer, Promoter]

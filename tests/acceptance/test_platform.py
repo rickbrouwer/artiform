@@ -20,6 +20,8 @@ PLATFORM = {
     "roles": {
         # Predefined: only the environments are managed.
         "Developer": {"environments": ["DEV", ENVIRONMENT]},
+        # Its actions cannot be edited, its environments can.
+        "Viewer": {"environments": ["DEV", "PROD"]},
         ROLE: {
             "description": "Read and cache through shared remotes",
             "environments": [ENVIRONMENT],
@@ -45,6 +47,7 @@ def test_platform_converges_and_a_second_run_has_no_changes(client):
     assert sorted(developer["environments"]) == ["ACCEPTANCE", "DEV"]
     # PUT replaces the whole role; the unmanaged actions must have survived.
     assert developer["actions"] == developer_actions
+    assert sorted(client.get_role("Viewer")["environments"]) == ["DEV", "PROD"]
     assert client.get_role(ROLE) == {
         "name": ROLE,
         "type": "CUSTOM_GLOBAL",
