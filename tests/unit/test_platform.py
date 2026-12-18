@@ -823,3 +823,92 @@ def test_xml_without_charset_is_read_as_utf8(monkeypatch):
 
     assert client.get_system_configuration() == "<config><d>na\u00efve</d></config>"
     assert response.encoding == "utf-8"
+
+
+# -- OIDC integrations ------------------------------------------------------------
+
+OIDC = {
+    "gitlab": {"issuer_url": "https://gitlab.example.com", "audience": "artifactory"},
+    "jenkins": {"issuer_url": "https://jenkins.example.com/oidc", "description": "Jenkins"},
+}
+
+
+def test_oidc_integrations_are_created_as_generic_and_a_second_run_has_no_changes(client):
+    result = Engine(config({"oidc": OIDC}), client).run()
+
+    assert not result.failed
+    assert changes(result)[:2] == [("oidc", "create", "gitlab"), ("oidc", "create", "jenkins")]
+    assert client.oidc["gitlab"] == {
+        "name": "gitlab",
+        "provider_type": "Generic OpenID Connect",
+        "issuer_url": "https://gitlab.example.com",
+        "audience": "artifactory",
+    }
+    assert details(result, "gitlab") == "issuer_url: 'https://gitlab.example.com'; audience: 'artifactory'"
+
+    assert changes(Engine(config({"oidc": OIDC}), client).run()) == []
+
+
+def test_oidc_update_changes_only_configured_fields(client):
+    client.oidc["github"] = {
+        "name": "github",
+        "provider_type": "GitHub",
+        "issuer_url": "https://token.actions.githubusercontent.com",
+        "organization": "example",
+    }
+
+    result = Engine(config({"oidc": {"github": {"description": "Actions"}}}), client).run()
+
+    assert not result.failed
+    assert details(result, "github") == "description: '' -> 'Actions'"
+    assert client.oidc["github"] == {
+        "name": "github",
+        "provider_type": "GitHub",
+        "issuer_url": "https://token.actions.githubusercontent.com",
+        "organization": "example",
+        "description": "Actions",
+    }
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_new_oidc_integration_without_issuer_url_fails_and_skips_the_projects(client, dry_run):
+    result = Engine(config({"oidc": {"gitlab": {"description": "x"}}}), client, dry_run=dry_run).run()
+
+    assert result.failed
+    assert "needs 'issuer_url'" in details(result, "gitlab")
+    assert client.oidc == {}
+    assert client.projects == {}
+
+
+def test_oidc_dry_run_writes_nothing(client):
+    result = Engine(config({"oidc": OIDC}), client, dry_run=True).run()
+
+    assert not result.failed
+    assert client.oidc == {}
+
+
+def test_identity_mappings_use_an_integration_created_in_the_same_run(client):
+    mappings = {"gitlab": {"build": {"claims": {"project_path": "team-x/app"}, "roles": ["Developer"]}}}
+
+    result = Engine(config({"oidc": OIDC}, {"team-x": {"identity_mappings": mappings}}), client).run()
+
+    assert not result.failed
+    assert client.identity_mappings["gitlab"]["build"]["project_key"] == "team-x"
+
+
+@pytest.mark.parametrize(
+    ("oidc", "message"),
+    [
+        ({}, "non-empty mapping"),
+        ({"enforce": True}, "does not support 'enforce'"),
+        ({"git/lab": {"issuer_url": "https://x"}}, "without '/'"),
+        ({"gitlab": {}}, "at least one setting"),
+        ({"gitlab": {"issuer": "https://x"}}, "Unknown keys"),
+        ({"gitlab": {"issuer_url": ""}}, "issuer_url must be a non-empty string"),
+        ({"gitlab": {"provider_type": "GitHub"}}, "Unknown keys"),
+        ({"gitlab": {"description": None}}, "description must be a string"),
+    ],
+)
+def test_invalid_oidc_rejected(oidc, message):
+    with pytest.raises(ConfigError, match=message):
+        config({"oidc": oidc})

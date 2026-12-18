@@ -17,10 +17,12 @@ that the projects build on are managed from the same file.
   - [Repositories](reference/repositories.md) - including generated
     repositories, sharing with other projects and Xray retention
   - [Members](reference/members.md) - users, groups, LDAP import
+  - [Identity mappings](reference/identity_mappings.md) - OIDC token claims
+    to project roles, for keyless CI pipelines
   - [Cleanup policies](reference/cleanup_policies.md) - "Retention Policies"
     in the Artifactory UI; including generated policies
   - [Platform](reference/platform.md) - global environments and roles,
-    admin privileges of groups, general settings
+    admin privileges of groups, general settings, OIDC integrations
 
 ## How it works
 

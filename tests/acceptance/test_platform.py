@@ -1,8 +1,8 @@
 """Global environments and roles, which Artifactory OSS supports in full, so
 these tests apply for real. Platform never deletes, so the names are fixed
 and the tests pass again on an instance where they already ran. The general
-settings work on OSS too. Groups are not available on OSS; only that failure
-is tested."""
+settings work on OSS too. Groups and OIDC integrations are not available on
+OSS; only that failure is tested."""
 
 import re
 
@@ -101,6 +101,14 @@ def test_groups_fail_cleanly_on_oss(client):
 
     assert result.failed
     assert any("platform/groups" in error and "403" in error for error in result.errors)
+
+
+def test_oidc_fails_cleanly_on_oss(client):
+    # Like groups: 403 on OSS.
+    result = run(client, platform_config({"oidc": {"acceptance-gitlab": {"issuer_url": "https://gitlab.example.com"}}}))
+
+    assert result.failed
+    assert any("platform/oidc" in error and "403" in error for error in result.errors)
 
 
 def test_settings_are_applied_and_a_second_run_does_not_touch_the_configuration(client):

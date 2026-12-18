@@ -39,7 +39,7 @@ INFO ArtiForm version: <version>
 ```
 
 With a [`platform`](reference/platform.md) key, the global environments,
-roles, groups and settings come first, before any project:
+roles, groups, settings and OIDC integrations come first, before any project:
 
 ```
 INFO * Processing platform
@@ -53,7 +53,7 @@ with code 2. With `--project` the platform
 is skipped:
 
 ```
-WARNING Skipping platform (environments, roles, groups and settings) because a project filter is active
+WARNING Skipping platform (environments, roles, groups, settings and OIDC integrations) because a project filter is active
 ```
 
 The project entities are created or updated next, then each project's

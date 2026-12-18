@@ -269,6 +269,43 @@ class ArtifactoryClient:
         # PATCH: fields that are not sent keep their value.
         self._request("PATCH", f"/access/api/v2/groups/{quote(name, safe='')}", json_body=payload)
 
+    # -- OIDC integrations and identity mappings (Access API) -------------------
+
+    def list_oidc_configurations(self) -> list[dict]:
+        return self._get("/access/api/v1/oidc")
+
+    def get_oidc_configuration(self, name: str) -> dict | None:
+        return self._get_or_none(f"/access/api/v1/oidc/{quote(name, safe='')}")
+
+    def create_oidc_configuration(self, payload: dict) -> None:
+        self._request("POST", "/access/api/v1/oidc", json_body=payload)
+
+    def update_oidc_configuration(self, name: str, payload: dict) -> None:
+        self._request("PUT", f"/access/api/v1/oidc/{quote(name, safe='')}", json_body=payload)
+
+    def list_identity_mappings(self, provider: str, project_key: str) -> list[dict]:
+        return self._get(self._identity_mappings_path(provider), params={"project_key": project_key})
+
+    # JFrog's sources disagree on what makes a mapping project-scoped: the
+    # scope in the body alone, or this query parameter. Both are sent.
+    def create_identity_mapping(self, provider: str, project_key: str, payload: dict) -> None:
+        self._request(
+            "POST", self._identity_mappings_path(provider), json_body=payload, params={"projectKey": project_key}
+        )
+
+    def update_identity_mapping(self, provider: str, project_key: str, name: str, payload: dict) -> None:
+        self._request(
+            "PUT", self._identity_mappings_path(provider, name), json_body=payload, params={"projectKey": project_key}
+        )
+
+    def delete_identity_mapping(self, provider: str, project_key: str, name: str) -> None:
+        self._request("DELETE", self._identity_mappings_path(provider, name), params={"projectKey": project_key})
+
+    @staticmethod
+    def _identity_mappings_path(provider: str, name: str | None = None) -> str:
+        path = f"/access/api/v1/oidc/{quote(provider, safe='')}/identity_mappings"
+        return path if name is None else f"{path}/{quote(name, safe='')}"
+
     # -- project membership (Access API) ---------------------------------------
 
     def list_project_members(self, project_key: str, kind: str) -> list[dict]:

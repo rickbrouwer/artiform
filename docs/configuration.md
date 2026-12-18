@@ -22,8 +22,9 @@ defaults: {}              # merged into every project / repository / policy
 
 include_projects: null    # glob(s) for per-team files, see below
 
-platform: {}              # global environments, roles, group rights and
-                          # settings, see docs/reference/platform.md
+platform: {}              # global environments, roles, group rights,
+                          # settings and OIDC integrations, see
+                          # docs/reference/platform.md
 
 projects: {}              # project key -> project config
 ```

@@ -27,8 +27,10 @@ PROJECT_SETTINGS_KEYS = {
     "admin_privileges",
     "storage_quota_bytes",
 }
-PROJECT_SECTION_KEYS = {"repositories", "members", "cleanup_policies"}
-KNOWN_PLATFORM_KEYS = {"environments", "roles", "groups", "settings"}
+PROJECT_SECTION_KEYS = {"repositories", "members", "cleanup_policies", "identity_mappings"}
+KNOWN_PLATFORM_KEYS = {"environments", "roles", "groups", "settings", "oidc"}
+KNOWN_OIDC_KEYS = {"issuer_url", "description", "audience", "token_issuer"}
+KNOWN_IDENTITY_MAPPING_KEYS = {"description", "priority", "claims", "roles", "username", "audience", "expires_in"}
 # A fixed list on purpose: the same Artifactory configuration also holds
 # repositories, LDAP and backups, which must not be reachable from here.
 PLATFORM_SETTINGS: dict[str, type | dict[str, type]] = {
@@ -81,8 +83,8 @@ class Config:
     artifactory: ArtifactorySettings
     projects: dict[str, ProjectConfig]
     enforce_projects: bool = False
-    # "environments", "roles", "groups" and "settings", each key only when
-    # configured. None when there is no platform key.
+    # "environments", "roles", "groups", "settings" and "oidc", each key only
+    # when configured. None when there is no platform key.
     platform: dict | None = None
 
 
@@ -297,7 +299,70 @@ def _parse_platform(section: dict) -> dict:
         platform["groups"] = _parse_platform_groups(section["groups"])
     if "settings" in section:
         platform["settings"] = _parse_platform_settings(section["settings"])
+    if "oidc" in section:
+        platform["oidc"] = _parse_platform_oidc(section["oidc"])
     return platform
+
+
+def _parse_platform_oidc(integrations) -> dict:
+    if not isinstance(integrations, dict) or not integrations:
+        raise ConfigError("platform.oidc must be a non-empty mapping of integration name to settings")
+    for name, spec in integrations.items():
+        where = f"platform.oidc.{name}"
+        if name == "enforce":
+            raise ConfigError("platform.oidc does not support 'enforce': OIDC integrations are never deleted")
+        _require_oidc_name(name, where, "an integration name")
+        if not isinstance(spec, dict) or not spec:
+            raise ConfigError(f"{where} must be a mapping with at least one setting")
+        _require_known_keys(spec, KNOWN_OIDC_KEYS, where)
+        for key, value in spec.items():
+            if not isinstance(value, str) or not (value or key == "description"):
+                raise ConfigError(f"{where}.{key} must be a {'' if key == 'description' else 'non-empty '}string")
+    return integrations
+
+
+def _require_oidc_name(name, where: str, what: str) -> None:
+    # '/' separates integration and mapping in the entity names.
+    if not isinstance(name, str) or not name.strip() or "/" in name:
+        raise ConfigError(f"{where}: {what} must be a non-empty string without '/'")
+
+
+def _parse_identity_mappings(project_key: str, section) -> dict:
+    where = f"{project_key}.identity_mappings"
+    if not isinstance(section, dict):
+        raise ConfigError(f"{where} must be a mapping")
+    for provider, mappings in section.items():
+        if provider == "enforce":
+            continue
+        _require_oidc_name(provider, f"{where}.{provider}", "an integration name")
+        if not isinstance(mappings, dict) or not mappings:
+            raise ConfigError(f"{where}.{provider} must be a non-empty mapping of mapping name to settings")
+        for name, spec in mappings.items():
+            at = f"{where}.{provider}.{name}"
+            _require_oidc_name(name, at, "a mapping name")
+            if not isinstance(spec, dict):
+                raise ConfigError(f"{at} must be a mapping")
+            _require_known_keys(spec, KNOWN_IDENTITY_MAPPING_KEYS, at)
+            # Without claims every token of the integration would match.
+            claims = spec.get("claims")
+            if not isinstance(claims, dict) or not claims or not all(isinstance(claim, str) for claim in claims):
+                raise ConfigError(f"{at}.claims must be a non-empty mapping of claim name to value")
+            for claim, value in claims.items():
+                if value is None or value == "":
+                    raise ConfigError(f"{at}.claims.{claim} has no value")
+            for role in _require_string_list(spec.get("roles"), f"{at}.roles"):
+                # They would break out of the quoted role list of the token scope.
+                if '"' in role or "," in role:
+                    raise ConfigError(f"{at}.roles: role name {role!r} must not contain '\"' or ','")
+            for key in ("priority", "expires_in"):
+                value = spec.get(key, 1)
+                if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                    raise ConfigError(f"{at}.{key} must be a whole number of 1 or more, got {value!r}")
+            for key in ("description", "username", "audience"):
+                value = spec.get(key, "-")
+                if not isinstance(value, str) or not (value or key == "description"):
+                    raise ConfigError(f"{at}.{key} must be a {'' if key == 'description' else 'non-empty '}string")
+    return section
 
 
 def _parse_platform_settings(settings) -> dict:
@@ -442,6 +507,9 @@ def _parse_project(key: str, cfg: dict, defaults: dict) -> ProjectConfig:
             if kind in members and not isinstance(members[kind], dict):
                 raise ConfigError(f"{key}.members.{kind} must be a mapping of name to settings, not a list")
         sections["members"] = members
+
+    if cfg.get("identity_mappings") is not None:
+        sections["identity_mappings"] = _parse_identity_mappings(key, cfg["identity_mappings"])
 
     return ProjectConfig(key=key, settings=settings, sections=sections)
 

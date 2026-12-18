@@ -162,3 +162,32 @@ def test_xray_version_probe(client, monkeypatch):
     monkeypatch.setattr(client.session, "request", lambda *a, **kw: FakeResponse(404, "not found"))
     with pytest.raises(NotFoundError):
         client.xray_version()
+
+
+def test_oidc_endpoints(client, monkeypatch):
+    calls = []
+
+    def fake_request(method, url, **kwargs):
+        calls.append((method, url.removeprefix("https://fake.example.com/access/api/v1"), kwargs.get("params")))
+        return FakeResponse(200, json_data=[])
+
+    monkeypatch.setattr(client.session, "request", fake_request)
+    client.list_oidc_configurations()
+    client.get_oidc_configuration("git lab")
+    client.create_oidc_configuration({"name": "gitlab"})
+    client.update_oidc_configuration("gitlab", {"name": "gitlab"})
+    client.list_identity_mappings("gitlab", "team-x")
+    client.create_identity_mapping("gitlab", "team-x", {"name": "build"})
+    client.update_identity_mapping("gitlab", "team-x", "build", {"name": "build"})
+    client.delete_identity_mapping("gitlab", "team-x", "build")
+    assert calls == [
+        ("GET", "/oidc", None),
+        ("GET", "/oidc/git%20lab", None),
+        ("POST", "/oidc", None),
+        ("PUT", "/oidc/gitlab", None),
+        # The documented spellings differ per endpoint.
+        ("GET", "/oidc/gitlab/identity_mappings", {"project_key": "team-x"}),
+        ("POST", "/oidc/gitlab/identity_mappings", {"projectKey": "team-x"}),
+        ("PUT", "/oidc/gitlab/identity_mappings/build", {"projectKey": "team-x"}),
+        ("DELETE", "/oidc/gitlab/identity_mappings/build", {"projectKey": "team-x"}),
+    ]

@@ -8,6 +8,9 @@ from artiform.util import snake_to_camel_key
 
 LDAP_KEY = "import_from_ldap"
 
+# What the API calls the provider type "Generic OpenID Connect" of the UI.
+OIDC_PROVIDER_TYPE = "Generic OpenID Connect"
+
 # Stands in for the project key in logs and changes: platform/roles/<name>.
 PLATFORM = "platform"
 
@@ -242,6 +245,65 @@ class GroupsProcessor(SectionProcessor):
             # A field the server leaves out is off (or empty).
             return "" if key == "description" else False
         return have
+
+
+class OidcProcessor(SectionProcessor):
+    """Manages OIDC integrations: updates the configured fields of an
+    existing one and creates a missing one as a Generic OpenID Connect
+    integration. Identity mappings belong to the projects."""
+
+    section = "oidc"
+
+    def desired_entities(self, project_key: str, cfg: dict) -> dict[str, dict]:
+        return dict(cfg)
+
+    def current_entities(self, project_key: str, desired: dict[str, dict]) -> dict[str, dict]:
+        current = {}
+        for name in desired:
+            integration = self.client.get_oidc_configuration(name)
+            if integration is not None:
+                current[name] = integration
+        return current
+
+    def validate_entity(
+        self,
+        project_key: str,
+        name: str,
+        desired: dict,
+        desired_all: dict[str, dict],
+        current_all: dict[str, dict],
+    ) -> None:
+        if name not in current_all and "issuer_url" not in desired:
+            raise ArtiformError("a new OIDC integration needs 'issuer_url'")
+
+    def entity_needs_update(self, current: dict, desired: dict) -> bool:
+        return bool(self._differences(current, desired))
+
+    def describe_update(self, current: dict, desired: dict) -> str:
+        return "; ".join(self._differences(current, desired))
+
+    def describe_create(self, desired: dict) -> str:
+        return "; ".join(f"{key}: {value!r}" for key, value in desired.items())
+
+    def create_entity(self, project_key: str, name: str, desired: dict) -> None:
+        self.client.create_oidc_configuration({"name": name, "provider_type": OIDC_PROVIDER_TYPE, **desired})
+
+    def update_entity(self, project_key: str, name: str, desired: dict, current: dict) -> None:
+        # The whole integration goes back with the configured fields on top,
+        # in case PUT resets what is left out.
+        self.client.update_oidc_configuration(name, {**current, **desired})
+
+    def delete_entity(self, project_key: str, name: str) -> None:
+        raise ArtiformError("platform never deletes OIDC integrations")
+
+    @staticmethod
+    def _differences(current: dict, desired: dict) -> list[str]:
+        # A field the server leaves out is empty.
+        return [
+            f"{key}: {current.get(key) or ''!r} -> {want!r}"
+            for key, want in desired.items()
+            if (current.get(key) or "") != want
+        ]
 
 
 class SettingsProcessor(SectionProcessor):
