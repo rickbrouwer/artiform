@@ -111,8 +111,8 @@ so you do not have to:
 The members of a virtual that is about to be created or updated are
 validated up front, in dry-run too: a member that does not exist (and is not
 defined in the config), that belongs to a project that does not share it
-with the virtual's project, or that is listed in another project's config
-with a `share_with` not covering the virtual's project, is reported as a
+with the virtual's project, or that is defined in another project's config
+without a `share_with` covering the virtual's project, is reported as a
 failed change for that virtual instead of failing on apply. A member that
 another project's config shares with the virtual's project is accepted even
 when it does not exist yet, since the same run creates it. A virtual that is
@@ -139,10 +139,12 @@ share_with:
   read_only: true              # repo-level, not per target
 ```
 
-When `share_with` is present its content is authoritative: shares not listed
-are removed (`share_with: {}` clears all shares). When absent, sharing is
-left untouched. Target project members get access according to their roles in
-their own project, capped to read-only when `read_only` is true.
+The content of `share_with` is authoritative: shares not listed are removed,
+and a local or remote repository without the key has no shares, so removing
+`share_with` from the config removes the shares in Artifactory. This does not
+depend on [enforce](../enforce.md). Target project members get access
+according to their roles in their own project, capped to read-only when
+`read_only` is true.
 
 `read_only` defaults to `true` for local and `false` for remote repositories
 (see [Notes](#notes)).
@@ -414,7 +416,7 @@ as patterns are present; this also applies to a `retention_in_days` inherited
 from `defaults.repository.xray`. Retention counts from the moment an artifact
 is scanned; Xray caps it at 1000 days by default.
 
-Like `share_with`, the key is authoritative when present and leaves the Xray
+The key is authoritative when present and leaves the Xray
 settings alone when absent, so repositories without an `xray` key keep whatever
 was set in the UI. Drift is detected from
 `GET /xray/api/v1/repos_config/{repo}` and shown in `--dry-run`; a change is

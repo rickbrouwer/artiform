@@ -522,7 +522,7 @@ def test_member_configured_in_other_project_without_share_is_reported(client, pr
     cfg = {"shared-docker-virtual": virtual("team-x-docker-local")}
     changes = processor.process("shared", cfg, dry_run=True)
     assert [(c.action, c.error) for c in changes] == [("create", True)]
-    assert "share_with does not include project 'shared'" in changes[0].details
+    assert "is defined in project 'team-x', whose config does not share it with project 'shared'" in changes[0].details
 
 
 def test_index_config_skips_invalid_sections(client, processor):
@@ -582,7 +582,7 @@ def test_member_reclaimed_by_other_project_config_without_share_is_reported(clie
     cfg = {"shared-docker-virtual": virtual("team-x-docker-local")}
     changes = processor.process("shared", cfg, dry_run=True)
     assert [(c.action, c.error) for c in changes] == [("create", True)]
-    assert "belongs to project 'team-x' and is not shared with project 'shared'" in changes[0].details
+    assert "is defined in project 'team-x', whose config does not share it with project 'shared'" in changes[0].details
 
 
 def test_member_defined_in_other_project_without_share_names_the_owner(client, processor):
@@ -595,12 +595,12 @@ def test_member_defined_in_other_project_without_share_names_the_owner(client, p
     cfg = {"shared-docker-virtual": virtual("team-x-docker-local")}
     changes = processor.process("shared", cfg, dry_run=True)
     assert [(c.action, c.error) for c in changes] == [("create", True)]
-    assert "project 'team-x' creates it but its config does not share it with project 'shared'" in changes[0].details
+    assert "is defined in project 'team-x', whose config does not share it with project 'shared'" in changes[0].details
 
 
-def test_member_defined_in_other_project_without_share_but_shared_on_server_is_accepted(client, processor):
-    # No share_with in the owner's config means its shares are left alone,
-    # so an existing share on the server counts.
+def test_member_defined_in_other_project_without_share_but_shared_on_server_is_reported(client, processor):
+    # No share_with in the owner's config means this run removes the share
+    # that still exists on the server, so it does not count.
     client.repos["team-x-docker-local"] = {
         "key": "team-x-docker-local",
         "rclass": "local",
@@ -615,7 +615,8 @@ def test_member_defined_in_other_project_without_share_but_shared_on_server_is_a
     processor.index_config({"team-x": {"team-x-docker-local": local()}})
     cfg = {"shared-docker-virtual": virtual("team-x-docker-local")}
     changes = processor.process("shared", cfg, dry_run=True)
-    assert [(c.action, c.error) for c in changes] == [("create", False)]
+    assert [(c.action, c.error) for c in changes] == [("create", True)]
+    assert "is defined in project 'team-x', whose config does not share it with project 'shared'" in changes[0].details
 
 
 def test_project_dependencies_follow_virtual_members(processor):
@@ -644,3 +645,19 @@ def test_duplicate_repository_key_across_projects_is_rejected(processor):
                 "team-x": {"team-x-docker-local": local()},
             }
         )
+
+
+def test_unshareable_member_of_other_project_does_not_suggest_share_with(client, processor):
+    # A federated repo cannot be shared, so the error must not point at share_with.
+    federated = {"type": "federated", "package_type": "docker"}
+    processor.index_config(
+        {
+            "team-x": {"team-x-docker-federated": federated},
+            "shared": {"shared-docker-virtual": virtual("team-x-docker-federated")},
+        }
+    )
+    cfg = {"shared-docker-virtual": virtual("team-x-docker-federated")}
+    changes = processor.process("shared", cfg, dry_run=True)
+    assert [(c.action, c.error) for c in changes] == [("create", True)]
+    assert "is defined in project 'team-x' and is not shared with project 'shared'" in changes[0].details
+    assert "only local and remote repositories can be shared" in changes[0].details

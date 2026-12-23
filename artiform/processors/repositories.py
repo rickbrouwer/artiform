@@ -84,9 +84,9 @@ class RepositoriesProcessor(SectionProcessor):
     passed through to the API, so any repository setting is supported.
 
     'share_with' is a reserved key managing Project Sharing of the repo:
-    when present, the configured target projects (or 'all') are
-    authoritative and other shares are removed; when absent, sharing is
-    left untouched. read_only applies to the repo's sharing as a whole
+    the configured target projects (or 'all') are authoritative and other
+    shares are removed; a local or remote repo without the key has no
+    shares. read_only applies to the repo's sharing as a whole
     (the API has no per-target flag); defaults to true for locals, false
     for remotes.
 
@@ -167,8 +167,12 @@ class RepositoriesProcessor(SectionProcessor):
                 payload.setdefault("environments", ["DEV"])
             payload["project_key"] = project_key
             share_cfg = payload.pop("share_with", None)
-            if share_cfg is not None:
-                payload["share_with"] = self._parse_share_config(project_key, repo_key, rclass, share_cfg)
+            # A shareable repo without share_with has no shares: removing the
+            # key from the config removes the shares in Artifactory.
+            if share_cfg is not None or rclass in SHAREABLE_RCLASSES:
+                payload["share_with"] = self._parse_share_config(
+                    project_key, repo_key, rclass, {} if share_cfg is None else share_cfg
+                )
             xray_cfg = payload.pop("xray", None)
             if xray_cfg is not None:
                 payload["xray"] = parse_xray_config(project_key, repo_key, rclass, xray_cfg)
@@ -226,7 +230,8 @@ class RepositoriesProcessor(SectionProcessor):
             config = self.client.get_repository(repo_key)
             if config is not None:
                 entities[repo_key] = to_snake(config)
-        # Fetch the sharing and Xray state only for repos whose config manages it.
+        # Sharing state for every local and remote repo, Xray state only for
+        # repos whose config manages it.
         if any("xray" in spec for spec in desired.values()):
             self._probe_xray()
         for repo_key, spec in desired.items():
@@ -259,8 +264,13 @@ class RepositoriesProcessor(SectionProcessor):
         except ApiError as exc:
             return exc
 
-    def _current_share_state(self, repo_key: str) -> dict:
-        status = self.client.get_repository_project_status(repo_key)
+    def _current_share_state(self, repo_key: str) -> dict | ApiError:
+        # Like the Xray state: a failing GET is reported for this repo by
+        # validate_update instead of aborting the whole section.
+        try:
+            status = self.client.get_repository_project_status(repo_key)
+        except ApiError as exc:
+            return exc
         if status is None:
             return _share_state([], False, None)
         status = to_snake(status)
@@ -315,23 +325,22 @@ class RepositoriesProcessor(SectionProcessor):
         if member in desired_all:
             return None
         # Configured by another project in this run: that config decides who
-        # owns the repo after the run (it attaches it), and an explicit
-        # share_with is authoritative for its shares.
+        # owns the repo after the run (it attaches it), and its share_with
+        # (no shares when absent) is authoritative for its shares.
         owner, share = self._configured.get(member, (None, None))
         if owner is not None and owner != project_key:
             if share is not None:
                 if share["all"] or project_key in share["projects"]:
                     return None
-                return f"belongs to project {owner!r} and its share_with does not include project {project_key!r}"
-            shared, exists = self._shared_on_server(project_key, member)
-            if shared:
+                return f"is defined in project {owner!r}, whose config does not share it with project {project_key!r}"
+            # A virtual or federated repo: share_with cannot manage it.
+            status = self.client.get_repository_project_status(member)
+            if status is not None and _shared_with(to_snake(status), project_key):
                 return None
-            if not exists:
-                return (
-                    f"does not exist yet; project {owner!r} creates it but its "
-                    f"config does not share it with project {project_key!r}"
-                )
-            return f"belongs to project {owner!r} and is not shared with project {project_key!r}"
+            return (
+                f"is defined in project {owner!r} and is not shared with project {project_key!r} "
+                "(only local and remote repositories can be shared)"
+            )
         # Already assigned to this project.
         current = current_all.get(member)
         if current is not None and current.get("project_key") == project_key:
@@ -347,16 +356,11 @@ class RepositoriesProcessor(SectionProcessor):
         where = f"belongs to project {assigned!r}" if assigned else "is not assigned to any project"
         return f"{where} and is not shared with project {project_key!r}"
 
-    def _shared_on_server(self, project_key: str, member: str) -> tuple[bool, bool]:
-        """(shared with project_key, repo exists) according to the server."""
-        status = self.client.get_repository_project_status(member)
-        if status is None:
-            return False, False
-        return _shared_with(to_snake(status), project_key), True
-
     def validate_update(self, project_key: str, name: str, desired: dict, current: dict) -> None:
         if "xray" in desired and self._xray_unavailable:
             raise ArtiformError(f"Repository {name!r} has an 'xray' configuration but {self._xray_unavailable}")
+        if isinstance(current.get("share_with"), ApiError):
+            raise ArtiformError(f"Repository {name!r}: cannot read its sharing state: {current['share_with']}")
         if isinstance(current.get("xray"), ApiError):
             raise ArtiformError(f"Repository {name!r}: cannot read its Xray configuration: {current['xray']}")
         for field in IMMUTABLE_FIELDS:
