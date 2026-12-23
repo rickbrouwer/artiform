@@ -16,6 +16,14 @@ RETRIED_METHODS = frozenset({"GET", "PUT", "PATCH", "DELETE"})
 RETRIED_STATUSES = (429, 500, 502, 503, 504)
 
 
+def _share_params(read_only: bool, project_aware: bool) -> dict[str, str]:
+    # A direct share keeps the legacy flag, which older versions understand;
+    # the proxied modes (project-aware sharing) need Artifactory >= 7.174.0.
+    if not project_aware:
+        return {"readOnly": str(read_only).lower()}
+    return {"mode": "READ_ONLY_PROXIED" if read_only else "READ_WRITE_PROXIED"}
+
+
 class ArtifactoryClient:
     """Thin typed wrapper around the Artifactory, Access and Xray REST APIs.
 
@@ -216,11 +224,22 @@ class ArtifactoryClient:
         """Assignment and sharing state of a repo; None if the repo is unknown."""
         return self._get_or_none(f"/access/api/v1/projects/_/repositories/{repo_key}")
 
-    def share_repository(self, repo_key: str, target_project_key: str, read_only: bool) -> None:
+    def list_connectable_repositories(self, project_key: str, key_search: str) -> list[str]:
+        """Keys of the repositories shared project-aware with the project
+        (the possible upstreams of its internal remotes), filtered by key."""
+        result = self._get(
+            f"/artifactory/api/admin/projects/{project_key}/connectableRepos",
+            params={"keySearch": key_search},
+        )
+        return [repo["repoKey"] for repo in result.get("repos") or []]
+
+    def share_repository(
+        self, repo_key: str, target_project_key: str, read_only: bool, project_aware: bool = False
+    ) -> None:
         self._request(
             "PUT",
             f"/access/api/v1/projects/_/share/repositories/{repo_key}/{target_project_key}",
-            params={"readOnly": str(read_only).lower()},
+            params=_share_params(read_only, project_aware),
         )
 
     def unshare_repository(self, repo_key: str, target_project_key: str) -> None:
@@ -229,11 +248,11 @@ class ArtifactoryClient:
             f"/access/api/v1/projects/_/share/repositories/{repo_key}/{target_project_key}",
         )
 
-    def share_repository_with_all(self, repo_key: str, read_only: bool) -> None:
+    def share_repository_with_all(self, repo_key: str, read_only: bool, project_aware: bool = False) -> None:
         self._request(
             "PUT",
             f"/access/api/v1/projects/_/share/repositories/{repo_key}",
-            params={"readOnly": str(read_only).lower()},
+            params=_share_params(read_only, project_aware),
         )
 
     def unshare_repository_with_all(self, repo_key: str) -> None:

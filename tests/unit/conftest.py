@@ -26,6 +26,9 @@ class FakeClient:
         self.policies: dict[str, dict] = {}
         self.xray_configs: dict[str, dict] = {}
         self.cleanup_api_available = True
+        self.artifactory_version = "7.174.0"
+        # False: an instance that does not know project-aware sharing.
+        self.project_aware_sharing_available = True
         # None: Xray answers; otherwise every Xray call raises this error
         # (e.g. NotFoundError when Xray is not installed).
         self.xray_api_error: ApiError | None = None
@@ -84,7 +87,7 @@ class FakeClient:
     # -- system ---------------------------------------------------------------
 
     def version(self) -> str:
-        return "7.150.0"
+        return self.artifactory_version
 
     # -- global environments and roles ----------------------------------------------
 
@@ -265,6 +268,14 @@ class FakeClient:
     def create_repository(self, repo_key, payload):
         self._record("create_repository", repo_key, payload)
         self._check_virtual_members(payload)
+        # Like the real API: an internal remote needs an upstream that is
+        # shared project-aware with its project.
+        if payload.get("projectScopedReadUpstream"):
+            upstream = payload.get("upstreamRepoKey")
+            shares = self.repo_shares.get(upstream) or {}
+            project_key = payload.get("projectKey")
+            if not (shares.get("project_aware") and (shares["all"] or project_key in shares["projects"])):
+                raise ApiError(400, f"upstreamRepoKey {upstream} is not a repository shared with the project")
         self.repos[repo_key] = {"key": repo_key, **payload}
 
     def update_repository(self, repo_key, payload):
@@ -305,21 +316,36 @@ class FakeClient:
             "shared_read_only": shares["read_only"],
         }
 
-    def share_repository(self, repo_key, target_project_key, read_only):
+    def list_connectable_repositories(self, project_key, key_search):
+        self._record("list_connectable_repositories", project_key, key_search)
+        if not self.project_aware_sharing_available:
+            raise NotFoundError("Not Found")
+        return [
+            key
+            for key, shares in self.repo_shares.items()
+            if key_search in key
+            and shares.get("project_aware")
+            and (shares["all"] or project_key in shares["projects"])
+            and self.repos[key].get("projectKey") != project_key
+        ]
+
+    def share_repository(self, repo_key, target_project_key, read_only, project_aware=False):
         self._record("share_repository", repo_key, target_project_key, read_only)
         shares = self._shares(repo_key)
         shares["projects"].add(target_project_key)
         shares["read_only"] = read_only
+        shares["project_aware"] = project_aware
 
     def unshare_repository(self, repo_key, target_project_key):
         self._record("unshare_repository", repo_key, target_project_key)
         self._shares(repo_key)["projects"].discard(target_project_key)
 
-    def share_repository_with_all(self, repo_key, read_only):
+    def share_repository_with_all(self, repo_key, read_only, project_aware=False):
         self._record("share_repository_with_all", repo_key, read_only)
         shares = self._shares(repo_key)
         shares["all"] = True
         shares["read_only"] = read_only
+        shares["project_aware"] = project_aware
 
     def unshare_repository_with_all(self, repo_key):
         self._record("unshare_repository_with_all", repo_key)
