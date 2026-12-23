@@ -137,6 +137,7 @@ share_with:
   projects: [team-x, team-y]   # explicit consumers, or:
   all: true                    # every project, including future ones
   read_only: true              # repo-level, not per target
+  project_aware: true          # see "Project-aware sharing" below
 ```
 
 The content of `share_with` is authoritative: shares not listed are removed,
@@ -148,6 +149,71 @@ according to their roles in their own project, capped to read-only when
 
 `read_only` defaults to `true` for local and `false` for remote repositories
 (see [Notes](#notes)).
+
+### Project-aware sharing
+
+With `project_aware: true` the repository is shared with *project-aware
+download requests*: a target project no longer reads the repository itself
+but goes through an internal remote of its own, so every request carries
+the project it comes from (usage per project, and Curation and Xray policies
+per project).
+
+The share is configured in one place. ArtiForm shares the repository and
+adds the internal remote to every target project in the config, named
+`<target project>-<shared repository key>`:
+
+```yaml
+projects:
+  shared:
+    repositories:
+      shared-npm-remote:
+        type: remote
+        package_type: npm
+        url: https://registry.npmjs.org
+        share_with:
+          projects: [team-x]
+          project_aware: true
+  team-x:
+    repositories:
+      # team-x-shared-npm-remote is added by ArtiForm.
+      team-x-npm-virtual:
+        type: virtual
+        package_type: npm
+        repositories: [team-x-shared-npm-remote]
+```
+
+- The target project is processed after the owner, so one run creates the
+  share and the internal remote, whatever the order in the config. Two
+  projects that depend on each other (each has an internal remote on the
+  other, or the owner has a virtual over repositories of the target) are
+  processed in config order and need a second run the first time.
+- Clients and virtuals of the target project use the internal remote; a
+  virtual that lists the shared repository itself is reported as a failed
+  change.
+- To change a setting of the internal remote (for example its
+  `environments`), list it under its key in the target project with only
+  that setting. It inherits `defaults.repository`, except `share_with`.
+- With `all: true` the internal remote is added to every other project in
+  the config.
+- The key of an internal remote may not exceed 64 characters; a longer one
+  is a config error.
+- Switching an existing share between direct and project-aware recreates
+  it (unshare + share).
+- An internal remote is a repository of the target project. When the share
+  is removed, or is no longer project-aware, the internal remote leaves that
+  project's config: it is deleted when the project's `repositories` has
+  `enforce: true`, and stays behind (no longer working) otherwise.
+- With a `--project` filter, a run of the target project alone fails to
+  create the internal remote as long as the owner's share does not exist.
+
+Requirements and limits:
+
+- Artifactory >= 7.174.0, and on a self-managed instance the system property
+  `artifactory.project.context.repo.sharing.mode=true`.
+- A repository is shared in one way: direct or project-aware, for all its
+  target projects.
+- A local repository shared project-aware accepts no deploys from the target
+  projects, also with `read_only: false`.
 
 ### Recommended setup: a platform-owned project for central repositories
 
@@ -372,10 +438,9 @@ Notes:
 - A consuming project's `enforce` never deletes repositories that are merely
   shared with it; ArtiForm verifies real ownership first (see
   [Enforce](../enforce.md#safety-guards)).
-- Artifactory >= 7.173.8 adds *project-aware sharing* (consumers get an
-  internal remote per project, enabling per-team usage attribution and
-  policies). ArtiForm manages direct sharing; project-aware sharing
-  currently requires a manual connect step per consuming project in the UI.
+- `read_only` on a [project-aware](#project-aware-sharing) share of a remote
+  decides whether the target projects can fill the cache from the upstream
+  (`false`) or only get what is cached (`true`).
 
 ## Xray indexing and retention
 

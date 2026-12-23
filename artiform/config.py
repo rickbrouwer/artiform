@@ -54,6 +54,8 @@ ENVIRONMENT_NAME_MAX_LENGTH = 32
 # Starts with a letter; letters, digits and hyphens (what Artifactory accepts).
 ENVIRONMENT_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*$")
 
+REPOSITORY_KEY_MAX_LENGTH = 64
+
 # 2-32 chars, lowercase alphanumeric plus hyphens, starting with a letter.
 PROJECT_KEY_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 
@@ -216,6 +218,7 @@ def parse_config(raw: dict) -> Config:
         )
 
     projects = {key: _parse_project(key, cfg or {}, defaults) for key, cfg in projects_raw.items()}
+    _add_internal_remotes(projects, defaults)
     return Config(
         artifactory=artifactory,
         projects=projects,
@@ -556,6 +559,57 @@ def _expand_generated_repositories(project_key: str, section: dict) -> dict:
                 generated = deep_merge(generated, explicit)
             section[repo_key] = generated
     return section
+
+
+def _add_internal_remotes(projects: dict[str, ProjectConfig], defaults: dict) -> None:
+    """A repository shared with 'project_aware: true' is reached by a target
+    project through an internal remote of its own. That remote is added to
+    every target project in the config as <target>-<shared repo key>, so the
+    share is configured in one place. An explicitly listed repository with
+    the same key overrides the generated spec. A malformed share_with is
+    skipped here; the repositories processor reports it."""
+    generated: list[tuple[str, str, dict]] = []
+    for owner in projects.values():
+        for repo_key, spec in (owner.sections.get("repositories") or {}).items():
+            share = spec.get("share_with") if isinstance(spec, dict) else None
+            if not isinstance(share, dict) or share.get("project_aware") is not True:
+                continue
+            targets = list(projects) if share.get("all") is True else share.get("projects")
+            if not isinstance(targets, list):
+                continue
+            for target in targets:
+                if target == owner.key or not isinstance(target, str) or target not in projects:
+                    continue
+                remote = {
+                    "type": "remote",
+                    "package_type": spec.get("package_type"),
+                    "project_scoped_read_upstream": True,
+                    "upstream_repo_key": repo_key,
+                }
+                key = f"{target}-{repo_key}"
+                if len(key) > REPOSITORY_KEY_MAX_LENGTH:
+                    raise ConfigError(
+                        f"{owner.key}.repositories.{repo_key}.share_with: the internal remote {key!r} for project "
+                        f"{target!r} is longer than {REPOSITORY_KEY_MAX_LENGTH} characters"
+                    )
+                generated.append((target, key, remote))
+    internal_keys = {key for _, key, _ in generated}
+    # An enforce without entities stays empty, so the processor still
+    # refuses it instead of deleting every repository of the project.
+    refused = {
+        key
+        for key, project in projects.items()
+        if set(project.sections.get("repositories") or {}) == {"enforce"}
+        and project.sections["repositories"]["enforce"] is not False
+    }
+    for target, key, remote in generated:
+        # An internal remote cannot be shared on itself, so it is no owner.
+        if remote["upstream_repo_key"] in internal_keys or target in refused:
+            continue
+        section = projects[target].sections.setdefault("repositories", {})
+        explicit = section.get(key)
+        base = explicit if isinstance(explicit, dict) else defaults.get("repository", {})
+        section[key] = deep_merge({k: v for k, v in base.items() if k != "share_with"}, remote)
 
 
 def _expand_generated_cleanup_policies(project_key: str, section: dict) -> dict:

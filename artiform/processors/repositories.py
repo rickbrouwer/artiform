@@ -1,5 +1,7 @@
+import re
+
 from artiform.diff import needs_update
-from artiform.exceptions import ApiError, ArtiformError, ConfigError
+from artiform.exceptions import ApiError, ArtiformError, ConfigError, NotFoundError
 from artiform.processors.base import SectionProcessor
 from artiform.processors.repo_xray import current_xray_state, parse_xray_config, xray_payload
 from artiform.util import to_camel, to_snake
@@ -7,7 +9,9 @@ from artiform.util import to_camel, to_snake
 # Fixed at creation time by the Repositories API.
 IMMUTABLE_FIELDS = ("rclass", "package_type")
 
-SHARE_KEYS = {"projects", "all", "read_only"}
+SHARE_KEYS = {"projects", "all", "read_only", "project_aware"}
+# The share API accepts the proxied (project-aware) modes from this version on.
+PROJECT_AWARE_MIN_VERSION = (7, 174, 0)
 # Config keys handled by other APIs than the repository configuration.
 RESERVED_KEYS = ("share_with", "xray")
 # Only local and remote repositories can be shared across projects.
@@ -18,16 +22,18 @@ def _without_password(entity: dict) -> dict:
     return {k: v for k, v in entity.items() if k != "password"}
 
 
-def _share_state(projects, all_projects: bool, read_only) -> dict:
-    """Normalized sharing state. read_only is a repo-level flag in the API;
-    without any share it is meaningless, so it normalizes to None to avoid
-    phantom diffs."""
+def _share_state(projects, all_projects: bool, read_only, project_aware: bool = False) -> dict:
+    """Normalized sharing state. read_only and project_aware are repo-level
+    in the API; without any share they are meaningless, so they normalize to
+    None and False to avoid phantom diffs."""
     if not projects and not all_projects:
         read_only = None
+        project_aware = False
     return {
         "projects": sorted(projects),
         "all": bool(all_projects),
         "read_only": read_only,
+        "project_aware": bool(project_aware),
     }
 
 
@@ -88,7 +94,9 @@ class RepositoriesProcessor(SectionProcessor):
     shares are removed; a local or remote repo without the key has no
     shares. read_only applies to the repo's sharing as a whole
     (the API has no per-target flag); defaults to true for locals, false
-    for remotes.
+    for remotes. project_aware shares in a proxied mode: a target project
+    then reaches the repo through an internal remote of its own, which the
+    config loader adds to that project.
 
     'xray' is a reserved key managing the Xray indexing configuration of the
     repo (retention, path patterns) through the Xray repos_config API; when
@@ -103,6 +111,12 @@ class RepositoriesProcessor(SectionProcessor):
         # repository configured in this run; see index_config.
         self._configured: dict[str, tuple[str, dict | None]] = {}
         self._dependencies: dict[str, set[str]] = {}
+        self._run_projects: list[str] = []
+        # repo key -> (project, virtual) pairs that list it as a member.
+        self._listed_by: dict[str, list[tuple[str, str]]] = {}
+        # Why project-aware sharing cannot be used, checked once per run.
+        self._project_aware_problem: str | None = None
+        self._project_aware_checked = False
         # Why Xray cannot be reached, probed once per run; None when it can.
         self._xray_unavailable: str | None = None
         self._xray_probed = False
@@ -118,6 +132,8 @@ class RepositoriesProcessor(SectionProcessor):
         when its project is processed."""
         self._configured = {}
         self._dependencies = {}
+        self._run_projects = list(sections)
+        self._listed_by = {}
         parsed: dict[str, dict[str, dict]] = {}
         for project_key, section in sections.items():
             cfg = {k: v for k, v in section.items() if k != "enforce"}
@@ -136,11 +152,23 @@ class RepositoriesProcessor(SectionProcessor):
                     )
                 self._configured[repo_key] = (project_key, spec.get("share_with"))
         for project_key, desired in parsed.items():
+            # An internal remote needs the project-aware share of its
+            # upstream, which the owning project creates.
+            upstreams = [
+                (name, [spec.get("upstream_repo_key")])
+                for name, spec in desired.items()
+                if spec.get("project_scoped_read_upstream")
+            ]
+            members = [
+                (name, _virtual_members(name, spec)) for name, spec in desired.items() if spec["rclass"] == "virtual"
+            ]
+            for name, repo_keys in members:
+                for member in repo_keys:
+                    self._listed_by.setdefault(member, []).append((project_key, name))
             self._dependencies[project_key] = {
                 self._configured[member][0]
-                for name, spec in desired.items()
-                if spec["rclass"] == "virtual"
-                for member in _virtual_members(name, spec)
+                for _, repo_keys in members + upstreams
+                for member in repo_keys
                 if member in self._configured and self._configured[member][0] != project_key
             }
 
@@ -198,7 +226,7 @@ class RepositoriesProcessor(SectionProcessor):
         projects = share_cfg.get("projects") or []
         if not isinstance(projects, list) or not all(isinstance(item, str) for item in projects):
             raise ConfigError(f"{where}.projects must be a list of project keys")
-        for flag in ("all", "read_only"):
+        for flag in ("all", "read_only", "project_aware"):
             if flag in share_cfg and not isinstance(share_cfg[flag], bool):
                 raise ConfigError(f"{where}.{flag} must be a boolean (true/false), got {share_cfg[flag]!r}")
         all_projects = share_cfg.get("all", False)
@@ -208,7 +236,7 @@ class RepositoriesProcessor(SectionProcessor):
             raise ConfigError(f"{where}: a repository cannot be shared with its own project")
         # Read on a remote only serves its cache; a read-only share blocks upstream fetches.
         read_only = share_cfg.get("read_only", rclass != "remote")
-        return _share_state(set(projects), all_projects, read_only)
+        return _share_state(set(projects), all_projects, read_only, share_cfg.get("project_aware", False))
 
     def current_entities(self, project_key: str, desired: dict[str, dict]) -> dict[str, dict]:
         entities = {}
@@ -238,7 +266,7 @@ class RepositoriesProcessor(SectionProcessor):
             if repo_key not in entities:
                 continue
             if "share_with" in spec:
-                entities[repo_key]["share_with"] = self._current_share_state(repo_key)
+                entities[repo_key]["share_with"] = self._current_share_state(project_key, repo_key, spec["share_with"])
             if "xray" in spec and self._xray_unavailable is None:
                 entities[repo_key]["xray"] = self._current_xray_state(repo_key)
         return entities
@@ -264,21 +292,86 @@ class RepositoriesProcessor(SectionProcessor):
         except ApiError as exc:
             return exc
 
-    def _current_share_state(self, repo_key: str) -> dict | ApiError:
+    def _current_share_state(self, project_key: str, repo_key: str, want: dict) -> dict | ApiError:
         # Like the Xray state: a failing GET is reported for this repo by
         # validate_update instead of aborting the whole section.
         try:
             status = self.client.get_repository_project_status(repo_key)
+            if status is None:
+                return _share_state([], False, None)
+            status = to_snake(status)
+            projects = status.get("shared_with_projects") or []
+            all_projects = bool(status.get("shared_with_all_projects"))
+            return _share_state(
+                projects,
+                all_projects,
+                bool(status.get("shared_read_only")),
+                self._shared_project_aware(project_key, repo_key, projects, all_projects, want),
+            )
         except ApiError as exc:
             return exc
-        if status is None:
-            return _share_state([], False, None)
-        status = to_snake(status)
-        return _share_state(
-            status.get("shared_with_projects") or [],
-            bool(status.get("shared_with_all_projects")),
-            bool(status.get("shared_read_only")),
-        )
+
+    def _shared_project_aware(self, project_key: str, repo_key: str, projects, all_projects: bool, want: dict) -> bool:
+        """The status API does not tell how a repo is shared. A project-aware
+        share shows up as connectable in a target project, and a repo is
+        shared in one way only, so one target that answers is enough."""
+        if projects:
+            targets = sorted(projects)
+        elif all_projects:
+            targets = [key for key in self._run_projects if key != project_key]
+        else:
+            return False
+        for target in targets:
+            try:
+                return repo_key in self.client.list_connectable_repositories(target, repo_key)
+            except NotFoundError:
+                # A project this run still has to create, or an instance
+                # without project-aware sharing.
+                continue
+        # Nobody to ask: assume the share is as configured.
+        return want["project_aware"]
+
+    def _project_aware_unavailable(self) -> str | None:
+        if not self._project_aware_checked:
+            self._project_aware_checked = True
+            version = self.client.version()
+            match = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+            if match and tuple(map(int, match.groups())) < PROJECT_AWARE_MIN_VERSION:
+                minimum = ".".join(map(str, PROJECT_AWARE_MIN_VERSION))
+                self._project_aware_problem = (
+                    f"project-aware sharing needs Artifactory >= {minimum}, this instance runs {version}"
+                )
+        return self._project_aware_problem
+
+    def _check_project_aware(self, project_key: str, name: str, desired: dict) -> None:
+        """Checks of a project-aware share and of an internal remote that the
+        API would only reject on apply."""
+        share = desired.get("share_with") or {}
+        upstream = desired.get("upstream_repo_key") if desired.get("project_scoped_read_upstream") else None
+        if not share.get("project_aware") and upstream is None:
+            return
+        problem = self._project_aware_unavailable()
+        if problem:
+            raise ArtiformError(f"Repository {name!r}: {problem}")
+        if share.get("project_aware"):
+            for other, virtual in self._listed_by.get(name, []):
+                if other != project_key:
+                    raise ArtiformError(
+                        f"Repository {name!r} is shared project-aware, but virtual {virtual!r} of project "
+                        f"{other!r} lists it directly; list the internal remote {f'{other}-{name}'!r} instead"
+                    )
+        if upstream not in self._configured:
+            return
+        owner, upstream_share = self._configured[upstream]
+        if owner != project_key and not (
+            upstream_share
+            and upstream_share["project_aware"]
+            and (upstream_share["all"] or project_key in upstream_share["projects"])
+        ):
+            raise ArtiformError(
+                f"Internal remote {name!r}: the config of project {owner!r} does not share {upstream!r} "
+                f"project-aware with project {project_key!r}"
+            )
 
     def entity_needs_update(self, current: dict, desired: dict) -> bool:
         # 'password' (remote repo upstream credential) is write-only: the API
@@ -312,6 +405,7 @@ class RepositoriesProcessor(SectionProcessor):
         letting the create or update fail on apply."""
         if "xray" in desired and self._xray_unavailable:
             raise ArtiformError(f"Repository {name!r} has an 'xray' configuration but {self._xray_unavailable}")
+        self._check_project_aware(project_key, name, desired)
         if desired["rclass"] != "virtual":
             return
         for member in _virtual_members(name, desired):
@@ -331,6 +425,11 @@ class RepositoriesProcessor(SectionProcessor):
         if owner is not None and owner != project_key:
             if share is not None:
                 if share["all"] or project_key in share["projects"]:
+                    if share["project_aware"]:
+                        return (
+                            f"is shared project-aware by project {owner!r}, so project {project_key!r} "
+                            f"only reaches it through an internal remote such as {f'{project_key}-{member}'!r}"
+                        )
                     return None
                 return f"is defined in project {owner!r}, whose config does not share it with project {project_key!r}"
             # A virtual or federated repo: share_with cannot manage it.
@@ -359,6 +458,7 @@ class RepositoriesProcessor(SectionProcessor):
     def validate_update(self, project_key: str, name: str, desired: dict, current: dict) -> None:
         if "xray" in desired and self._xray_unavailable:
             raise ArtiformError(f"Repository {name!r} has an 'xray' configuration but {self._xray_unavailable}")
+        self._check_project_aware(project_key, name, desired)
         if isinstance(current.get("share_with"), ApiError):
             raise ArtiformError(f"Repository {name!r}: cannot read its sharing state: {current['share_with']}")
         if isinstance(current.get("xray"), ApiError):
@@ -400,13 +500,19 @@ class RepositoriesProcessor(SectionProcessor):
 
     def _reconcile_shares(self, repo_key: str, want: dict, have: dict) -> None:
         read_only = want["read_only"]
+        project_aware = want["project_aware"]
         have_projects = set(have["projects"])
         have_all = have["all"]
         want_projects = set(want["projects"])
 
-        # read_only can only be changed by recreating the shares (the API
-        # offers no update; this is the vendor-exercised path).
-        if have["read_only"] is not None and read_only is not None and have["read_only"] != read_only:
+        # read_only and the sharing mode can only be changed by recreating
+        # the shares (the API offers no update; this is the vendor-exercised
+        # path).
+        if (
+            have["read_only"] is not None
+            and read_only is not None
+            and (have["read_only"] != read_only or have["project_aware"] != project_aware)
+        ):
             for target in sorted(have_projects):
                 self.client.unshare_repository(repo_key, target)
             if have_all:
@@ -419,9 +525,9 @@ class RepositoriesProcessor(SectionProcessor):
         if have_all and not want["all"]:
             self.client.unshare_repository_with_all(repo_key)
         if want["all"] and not have_all:
-            self.client.share_repository_with_all(repo_key, read_only)
+            self.client.share_repository_with_all(repo_key, read_only, project_aware=project_aware)
         for target in sorted(want_projects - have_projects):
-            self.client.share_repository(repo_key, target, read_only)
+            self.client.share_repository(repo_key, target, read_only, project_aware=project_aware)
 
     def delete_entity(self, project_key: str, name: str) -> None:
         self.client.delete_repository(name)
