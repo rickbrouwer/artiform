@@ -48,7 +48,7 @@ class SectionProcessor(ABC):
 
         desired lets a processor look up configured entities that exist
         outside the project (e.g. an unassigned repository to adopt) and
-        fetch extra state only for entities that manage it (e.g. shares)."""
+        fetch extra state only for entities that manage it (e.g. Xray)."""
 
     @abstractmethod
     def create_entity(self, project_key: str, name: str, desired: dict) -> None: ...

@@ -4,6 +4,11 @@ Without enforce, ArtiForm only creates and updates. Enforce makes the config
 authoritative: whatever exists in Artifactory but not in the config gets
 **deleted**.
 
+The shares of a repository are the exception: its
+[`share_with`](reference/repositories.md#sharing-repositories-with-other-projects)
+is always authoritative, so shares that are not in the config are removed
+without enforce too.
+
 ## Per section
 
 `enforce: true` inside `repositories`, `members`, `identity_mappings` or

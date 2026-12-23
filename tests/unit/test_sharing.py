@@ -1,6 +1,6 @@
 import pytest
 
-from artiform.exceptions import ConfigError
+from artiform.exceptions import ApiError, ConfigError
 from artiform.processors.repositories import RepositoriesProcessor
 
 
@@ -112,11 +112,78 @@ def test_empty_share_with_clears_all_shares(client, processor):
     assert client.called("unshare_repository_with_all") == [("unshare_repository_with_all", "platform-npm-remote")]
 
 
-def test_absent_share_with_leaves_sharing_untouched(client, processor):
-    existing_remote(client, {"projects": {"team-x"}, "all": False, "read_only": True})
+def test_absent_share_with_removes_all_shares(client, processor):
+    # Removing share_with from the config must remove the shares themselves.
+    existing_remote(client, {"projects": {"team-x"}, "all": True, "read_only": True})
+    cfg = {"platform-npm-remote": remote_spec()}
+    changes = processor.process("platform", cfg, dry_run=False)
+
+    assert [(c.action, c.error) for c in changes] == [("update", False)]
+    assert "share_with" in changes[0].details
+    assert client.called("unshare_repository") == [("unshare_repository", "platform-npm-remote", "team-x")]
+    assert client.called("unshare_repository_with_all") == [("unshare_repository_with_all", "platform-npm-remote")]
+    assert client.called("update_repository") == []
+
+
+def test_absent_share_with_on_unshared_repo_is_a_noop(client, processor):
+    existing_remote(client)
     cfg = {"platform-npm-remote": remote_spec()}
     assert processor.process("platform", cfg, dry_run=False) == []
-    assert client.repo_shares["platform-npm-remote"]["projects"] == {"team-x"}
+
+
+def test_null_share_with_removes_all_shares(client, processor):
+    existing_remote(client, {"projects": {"team-x"}, "all": False, "read_only": True})
+    cfg = {"platform-npm-remote": remote_spec(share_with=None)}
+    changes = processor.process("platform", cfg, dry_run=False)
+
+    assert [(c.action, c.error) for c in changes] == [("update", False)]
+    assert client.called("unshare_repository") == [("unshare_repository", "platform-npm-remote", "team-x")]
+
+
+def test_absent_share_with_removes_shares_of_local_repo(client, processor):
+    client.repos["platform-generic-local"] = {
+        "key": "platform-generic-local",
+        "rclass": "local",
+        "packageType": "generic",
+        "environments": ["DEV"],
+        "projectKey": "platform",
+    }
+    client.repo_shares["platform-generic-local"] = {"projects": {"team-x"}, "all": False, "read_only": True}
+    cfg = {"platform-generic-local": {"type": "local", "package_type": "generic"}}
+    changes = processor.process("platform", cfg, dry_run=False)
+
+    assert [(c.action, c.error) for c in changes] == [("update", False)]
+    assert client.called("unshare_repository") == [("unshare_repository", "platform-generic-local", "team-x")]
+
+
+def test_unreadable_share_state_fails_only_that_repo(client, processor, monkeypatch):
+    existing_remote(client)
+    cfg = {
+        "platform-npm-remote": remote_spec(),
+        "platform-generic-local": {"type": "local", "package_type": "generic"},
+    }
+
+    def broken(repo_key):
+        raise ApiError(500, "GET status: 500")
+
+    monkeypatch.setattr(client, "get_repository_project_status", broken)
+    changes = processor.process("platform", cfg, dry_run=False)
+
+    assert [(c.entity, c.action, c.error) for c in changes] == [
+        ("platform-npm-remote", "update", True),
+        ("platform-generic-local", "create", False),
+    ]
+    assert "cannot read its sharing state" in changes[0].details
+
+
+def test_federated_repository_has_no_share_state(client, processor):
+    cfg = {"platform-npm-federated": {"type": "federated", "package_type": "npm"}}
+    assert "share_with" not in processor.desired_entities("platform", cfg)["platform-npm-federated"]
+
+
+def test_virtual_repository_has_no_share_state(client, processor):
+    cfg = {"platform-npm-virtual": {"type": "virtual", "package_type": "npm", "repositories": []}}
+    assert "share_with" not in processor.desired_entities("platform", cfg)["platform-npm-virtual"]
 
 
 def test_dry_run_plans_share_change_without_applying(client, processor):
@@ -160,6 +227,9 @@ def test_share_validation_errors(client, processor):
         ({"projects": ["team-x"], "read_only": "false"}, "read_only must be a boolean"),
         ({"projects": ["team-x"], "read_only": None}, "read_only must be a boolean"),
         ({"all": "true"}, "all must be a boolean"),
+        ([], "must be a mapping"),
+        (False, "must be a mapping"),
+        ("", "must be a mapping"),
     ):
         with pytest.raises(ConfigError, match=match):
             processor.process(

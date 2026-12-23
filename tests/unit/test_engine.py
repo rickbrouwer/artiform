@@ -384,7 +384,7 @@ def test_dry_run_reports_virtual_over_repo_whose_share_misses_the_project(client
     assert result.failed
     (error,) = [c for c in result.changes if c.error]
     assert error.entity == "shared-docker-virtual"
-    assert "share_with does not include project 'shared'" in error.details
+    assert "is defined in project 'team-x', whose config does not share it with project 'shared'" in error.details
 
 
 def test_order_projects_moves_a_project_only_as_far_back_as_needed():
