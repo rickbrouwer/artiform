@@ -198,18 +198,16 @@ def test_project_aware_sharing_endpoints(client, monkeypatch):
 
     def fake_request(method, url, **kwargs):
         calls.append((method, url.removeprefix("https://fake.example.com"), kwargs.get("params")))
-        return FakeResponse(200, json_data={"repos": [{"repoKey": "shared-npm-remote"}]})
+        return FakeResponse(204)
 
     monkeypatch.setattr(client.session, "request", fake_request)
     client.share_repository("shared-npm-remote", "team-x", False)
     client.share_repository("shared-npm-remote", "team-x", False, project_aware=True)
     client.share_repository_with_all("shared-npm-remote", True, project_aware=True)
-    assert client.list_connectable_repositories("team-x", "shared-npm-remote") == ["shared-npm-remote"]
     share = "/access/api/v1/projects/_/share/repositories/shared-npm-remote"
     assert calls == [
         # A direct share keeps the flag that older versions understand.
         ("PUT", f"{share}/team-x", {"readOnly": "false"}),
         ("PUT", f"{share}/team-x", {"mode": "READ_WRITE_PROXIED"}),
         ("PUT", share, {"mode": "READ_ONLY_PROXIED"}),
-        ("GET", "/artifactory/api/admin/projects/team-x/connectableRepos", {"keySearch": "shared-npm-remote"}),
     ]

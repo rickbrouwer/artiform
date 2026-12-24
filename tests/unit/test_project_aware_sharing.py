@@ -3,7 +3,7 @@ import pytest
 from artiform.client import _share_params
 from artiform.config import parse_config
 from artiform.engine import Engine
-from artiform.exceptions import ApiError, ConfigError, NotFoundError
+from artiform.exceptions import ConfigError
 from artiform.processors.repositories import RepositoriesProcessor
 
 INTERNAL = "team-x-shared-npm-remote"
@@ -210,28 +210,111 @@ def test_project_aware_share_is_recreated_as_direct_when_the_flag_is_removed(cli
     assert client.repo_shares["shared-npm-remote"]["project_aware"] is False
 
 
-def test_share_with_all_is_probed_through_another_project_of_the_run(client, processor):
+def test_mode_of_a_share_with_all_is_read_without_another_project_in_the_run(client, processor):
     existing_shared_remote(client, {"projects": set(), "all": True, "read_only": False, "project_aware": True})
     cfg = {"shared-npm-remote": shared_remote(all=True)}
-    processor.index_config({"shared": cfg, "team-x": {}})
     changes = processor.process("shared", cfg, dry_run=True)
 
-    assert client.called("list_connectable_repositories") == [
-        ("list_connectable_repositories", "team-x", "shared-npm-remote")
-    ]
     assert "share_with.project_aware: True -> False" in changes[0].details
 
 
-def test_share_with_all_without_another_project_is_assumed_in_sync(client, processor):
-    existing_shared_remote(client, {"projects": set(), "all": True, "read_only": False, "project_aware": True})
-    cfg = {"shared-npm-remote": shared_remote(all=True)}
-    assert processor.process("shared", cfg, dry_run=True) == []
-    assert client.called("list_connectable_repositories") == []
+@pytest.mark.parametrize("read_only", [True, False])
+def test_project_aware_share_is_not_recreated_on_the_next_run(client, read_only):
+    # shared_read_only is false for READ_ONLY_PROXIED; reading it recreated
+    # a read-only project-aware share on every run.
+    projects = two_projects(projects=["team-x"], project_aware=True, read_only=read_only)
+    first = Engine(config(projects), client).run()
+    assert not first.failed, [c.details for c in first.changes if c.error]
+    assert client.get_repository_project_status("shared-npm-remote")["shared_read_only"] is False
+
+    client.calls.clear()
+    again = Engine(config(projects), client).run()
+    assert again.changes == []
+    assert client.called("share_repository") == client.called("unshare_repository") == []
+
+
+def test_local_shared_project_aware_with_the_default_read_only_is_in_sync(client, processor):
+    client.repos["shared-npm-local"] = {
+        "key": "shared-npm-local",
+        "rclass": "local",
+        "packageType": "npm",
+        "environments": ["DEV"],
+        "projectKey": "shared",
+    }
+    client.repo_shares["shared-npm-local"] = {"projects": set(), "all": True, "read_only": True, "project_aware": True}
+    cfg = {
+        "shared-npm-local": {"type": "local", "package_type": "npm", "share_with": {"all": True, "project_aware": True}}
+    }
+    assert processor.process("shared", cfg, dry_run=False) == []
+    assert client.called("unshare_repository_with_all") == []
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        ({"share_permissions": "READ_ONLY", "shared_read_only": True}, (True, False)),
+        ({"share_permissions": "READ_WRITE", "shared_read_only": False}, (False, False)),
+        ({"share_permissions": "READ_ONLY_PROXIED", "shared_read_only": False}, (True, True)),
+        ({"share_permissions": "READ_WRITE_PROXIED", "shared_read_only": False}, (False, True)),
+        ({"share_permissions": "read_only_proxied"}, (True, True)),
+    ],
+)
+def test_share_mode_is_read_from_share_permissions(processor, status, expected):
+    assert processor._share_mode(status) == expected
+
+
+@pytest.mark.parametrize("status", [{"shared_read_only": True}, {"shared_read_only": False}])
+def test_share_mode_falls_back_to_the_deprecated_flag_before_7_174(client, processor, status):
+    client.artifactory_version = "7.173.35"
+    assert processor._share_mode(status) == (status["shared_read_only"], False)
+
+
+@pytest.mark.parametrize("mode", [None, "PROXIED_READ_ONLY", ["READ_ONLY"]])
+def test_unknown_sharing_mode_is_reported_instead_of_read_as_a_direct_share(client, processor, monkeypatch, mode):
+    # Without a usable mode on 7.174+ the share would be recreated every run.
+    existing_shared_remote(client, {"projects": {"team-x"}, "all": False, "read_only": True, "project_aware": True})
+    real = client.get_repository_project_status
+    monkeypatch.setattr(
+        client, "get_repository_project_status", lambda repo_key: {**real(repo_key), "share_permissions": mode}
+    )
+    cfg = {"shared-npm-remote": shared_remote(projects=["team-x"], project_aware=True, read_only=True)}
+    changes = processor.process("shared", cfg, dry_run=False)
+
+    assert [(c.action, c.error) for c in changes] == [("update", True)]
+    assert "cannot read its sharing state" in changes[0].details
+    assert "unknown sharing mode" in changes[0].details
+    assert client.called("share_repository") == client.called("unshare_repository") == []
+
+
+def test_virtual_cannot_list_a_project_aware_share_of_a_project_outside_the_run(client, processor):
+    existing_shared_remote(client, {"projects": {"team-x"}, "all": False, "read_only": True, "project_aware": True})
+    virtual = {"team-x-npm-virtual": {"type": "virtual", "package_type": "npm", "repositories": ["shared-npm-remote"]}}
+    processor.index_config({"team-x": virtual})
+    changes = processor.process("team-x", virtual, dry_run=True)
+
+    assert [(c.action, c.error) for c in changes] == [("create", True)]
+    assert f"only reaches it through an internal remote such as '{INTERNAL}'" in changes[0].details
+
+
+def test_virtual_can_list_a_direct_share_of_a_project_outside_the_run(client, processor):
+    existing_shared_remote(client, {"projects": {"team-x"}, "all": False, "read_only": True})
+    virtual = {"team-x-npm-virtual": {"type": "virtual", "package_type": "npm", "repositories": ["shared-npm-remote"]}}
+    processor.index_config({"team-x": virtual})
+    changes = processor.process("team-x", virtual, dry_run=True)
+
+    assert [(c.action, c.error) for c in changes] == [("create", False)]
+
+
+def test_read_only_share_on_an_older_instance_is_in_sync(client, processor):
+    client.artifactory_version = "7.161.4"
+    existing_shared_remote(client, {"projects": {"team-x"}, "all": False, "read_only": True})
+    assert "share_permissions" not in client.get_repository_project_status("shared-npm-remote")
+    cfg = {"shared-npm-remote": shared_remote(projects=["team-x"], read_only=True)}
+    assert processor.process("shared", cfg, dry_run=False) == []
 
 
 def test_direct_shares_work_on_an_instance_without_project_aware_sharing(client, processor):
     client.artifactory_version = "7.161.4"
-    client.project_aware_sharing_available = False
     existing_shared_remote(client, {"projects": {"team-x"}, "all": False, "read_only": False})
     cfg = {"shared-npm-remote": shared_remote(projects=["team-x"])}
     assert processor.process("shared", cfg, dry_run=False) == []
@@ -320,7 +403,6 @@ def test_too_long_internal_remote_key_is_a_config_error():
 
 def test_older_instance_reports_the_version_for_an_already_shared_repo(client, processor):
     client.artifactory_version = "7.161.4"
-    client.project_aware_sharing_available = False
     existing_shared_remote(client, {"projects": {"team-x"}, "all": False, "read_only": False})
     cfg = {"shared-npm-remote": shared_remote(projects=["team-x"], project_aware=True)}
     changes = processor.process("shared", cfg, dry_run=True)
@@ -336,36 +418,6 @@ def test_older_instance_reports_the_internal_remote_in_dry_run_too(client):
     failed = {c.entity: c.details for c in result.changes if c.error}
     assert set(failed) == {"shared-npm-remote", INTERNAL}
     assert all("needs Artifactory >= 7.174.0" in details for details in failed.values())
-
-
-def test_mode_probe_skips_a_project_that_does_not_exist_yet(client, processor, monkeypatch):
-    existing_shared_remote(client, {"projects": set(), "all": True, "read_only": False, "project_aware": True})
-    cfg = {"shared-npm-remote": shared_remote(all=True, project_aware=True)}
-    processor.index_config({"alpha": {}, "shared": cfg, "team-x": {}})
-    real = client.list_connectable_repositories
-
-    def connectable(project_key, key_search):
-        if project_key == "alpha":
-            raise NotFoundError("project alpha not found")
-        return real(project_key, key_search)
-
-    monkeypatch.setattr(client, "list_connectable_repositories", connectable)
-    assert processor.process("shared", cfg, dry_run=True) == []
-
-
-def test_failing_mode_probe_is_reported_instead_of_read_as_a_direct_share(client, processor, monkeypatch):
-    existing_shared_remote(client, {"projects": {"team-x"}, "all": False, "read_only": False, "project_aware": True})
-
-    def broken(project_key, key_search):
-        raise ApiError(503, "unavailable")
-
-    monkeypatch.setattr(client, "list_connectable_repositories", broken)
-    cfg = {"shared-npm-remote": shared_remote(projects=["team-x", "team-y"])}
-    changes = processor.process("shared", cfg, dry_run=False)
-
-    assert [(c.action, c.error) for c in changes] == [("update", True)]
-    assert "cannot read its sharing state" in changes[0].details
-    assert client.called("share_repository") == []
 
 
 def test_switch_to_project_aware_is_refused_while_a_virtual_lists_the_repo_directly(client, processor):
