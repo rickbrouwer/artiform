@@ -4,6 +4,7 @@ import re
 import pytest
 
 from artiform.exceptions import ApiError, NotFoundError
+from artiform.processors.repositories import PROJECT_AWARE_MIN_VERSION
 
 
 class FakeClient:
@@ -27,8 +28,6 @@ class FakeClient:
         self.xray_configs: dict[str, dict] = {}
         self.cleanup_api_available = True
         self.artifactory_version = "7.174.0"
-        # False: an instance that does not know project-aware sharing.
-        self.project_aware_sharing_available = True
         # None: Xray answers; otherwise every Xray call raises this error
         # (e.g. NotFoundError when Xray is not installed).
         self.xray_api_error: ApiError | None = None
@@ -307,27 +306,22 @@ class FakeClient:
         if repo is None:
             return None
         shares = self.repo_shares.get(repo_key, {"projects": set(), "all": False, "read_only": False})
-        return {
+        proxied = bool(shares.get("project_aware"))
+        status = {
             "resource_name": repo_key,
             "assigned_to": repo.get("projectKey"),
             "environments": repo.get("environments", []),
             "shared_with_projects": sorted(shares["projects"]),
             "shared_with_all_projects": shares["all"],
-            "shared_read_only": shares["read_only"],
+            # Like the real API: deprecated, and false for a proxied share.
+            "shared_read_only": bool(shares["read_only"]) and not proxied,
         }
-
-    def list_connectable_repositories(self, project_key, key_search):
-        self._record("list_connectable_repositories", project_key, key_search)
-        if not self.project_aware_sharing_available:
-            raise NotFoundError("Not Found")
-        return [
-            key
-            for key, shares in self.repo_shares.items()
-            if key_search in key
-            and shares.get("project_aware")
-            and (shares["all"] or project_key in shares["projects"])
-            and self.repos[key].get("projectKey") != project_key
-        ]
+        # Like the real API: the sharing mode is reported from 7.174.0 on.
+        version = re.match(r"(\d+)\.(\d+)\.(\d+)", self.artifactory_version)
+        if version and tuple(map(int, version.groups())) >= PROJECT_AWARE_MIN_VERSION:
+            mode = "READ_ONLY" if shares["read_only"] else "READ_WRITE"
+            status["share_permissions"] = f"{mode}_PROXIED" if proxied else mode
+        return status
 
     def share_repository(self, repo_key, target_project_key, read_only, project_aware=False):
         self._record("share_repository", repo_key, target_project_key, read_only)
